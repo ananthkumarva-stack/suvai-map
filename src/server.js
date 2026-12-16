@@ -17,7 +17,7 @@ const CSP = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap
 class Oops extends Error { constructor(status, message) { super(message); this.status = status } }
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 
-export async function createApp({ env = process.env, fetch = globalThis.fetch, dataDir = env.DATA_DIR || path.join(ROOT, 'data'), log = console.log } = {}) {
+export async function createApp({ env = process.env, fetch = globalThis.fetch, geminiWaits, dataDir = env.DATA_DIR || path.join(ROOT, 'data'), log = console.log } = {}) {
   const store = await openStore(dataDir)
   const { data } = store
   const secret = randomBytes(32) // signing in again after a restart is fine
@@ -36,16 +36,24 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, d
     return !old
   }
 
-  async function draft(v) {
+  const busyDrafting = new Map()
+  const draft = (v) => {
+    if (!busyDrafting.has(v.id)) busyDrafting.set(v.id, draftOnce(v).finally(() => busyDrafting.delete(v.id)))
+    return busyDrafting.get(v.id)
+  }
+  async function draftOnce(v) {
     if (!gemini) throw new Oops(400, 'Add GEMINI_API_KEY to .env to fill details in automatically')
     const day = new Date().toISOString().slice(0, 10)
     if (data.usage.day !== day) data.usage = { day, gemini: 0 }
     if (data.usage.gemini >= dailyLimit) throw new Oops(429, `Today's limit of ${dailyLimit} videos is used up. Raise GEMINI_DAILY_LIMIT or wait until tomorrow`)
     data.usage.gemini++
     try {
-      v.drafts = (await analyse(fetch, gemini, v)).map(cleanDraft)
+      v.drafts = (await analyse(fetch, gemini, v, geminiWaits)).map(cleanDraft)
       v.error = ''
-    } catch (e) { v.error = e.message }
+    } catch (e) {
+      v.error = e.message
+      if (e.busy) data.usage.gemini-- // a busy server does not use up the day's limit
+    }
     await store.save()
   }
 

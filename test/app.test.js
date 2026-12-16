@@ -128,6 +128,22 @@ test('Gemini drafts wait for approval and stop at the daily limit', async () => 
   } finally { t.stop() }
 })
 
+test('a busy Gemini is retried, then the second model is tried', async () => {
+  const asked = []
+  const fetch = async (u) => {
+    if (!String(u).includes('generativelanguage')) return reply(entry(A, 'One'))
+    asked.push(String(u).match(/models\/([^:]+)/)[1])
+    if (asked.length < 3) return { ok: false, status: 503, json: async () => ({ error: { message: 'The model is overloaded' } }) }
+    return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: [{ name: 'R1', dishes: [] }] }) }] } }] })
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', GEMINI_MODEL: 'm1' }, fetch, dataDir: dir, log() {}, geminiWaits: { waits: [1], wait: async () => {} } })
+  const { analyse } = await import('../src/analyse.js')
+  const out = await analyse(fetch, { key: 'k', model: 'm1' }, { id: A, title: 't', channel: 'c' }, { waits: [1], wait: async () => {} })
+  assert.deepEqual([asked, out[0].name], [['m1', 'm1', 'gemini-3.6-flash'], 'R1'])
+  app.server.close()
+})
+
 test('safe by default', async () => {
   const t = await start({ fetch: async () => reply('', false) })
   try {
