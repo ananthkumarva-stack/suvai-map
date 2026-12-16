@@ -1,5 +1,6 @@
 // Free, key-less first guess from a video's title and description. Only a draft: a person checks it on the desk.
 import { cleanPlace } from './clean.js'
+import { isMapsLink } from './gmaps.js'
 
 // Towns are matched in English and Tamil. Tamil forms are word stems, so "கும்பகோணத்தில்" matches.
 const TOWNS = [
@@ -51,6 +52,7 @@ export function guess(v) {
     meals: [breakfast && 'breakfast', lunch && 'lunch', dinner && 'dinner'].filter(Boolean),
   })
   const mapLink = all.match(/https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.)?google\.[a-z.]+\/maps)\S*/)?.[0] || ''
+  if (isMapsLink(mapLink)) place.mapsUrl = mapLink
   const found = [place.name && 'name', place.address && 'address', place.city && 'town', place.phone && 'phone', place.hours && 'hours', mapLink && 'map link'].filter(Boolean)
   return { ...place, dishes: [], verdict: '', guessed: true, mapLink, evidence: found.length ? `Read from the title and description: ${found.join(', ')}. Check each one.` : '' }
 }

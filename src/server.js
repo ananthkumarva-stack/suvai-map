@@ -9,6 +9,7 @@ import { analyse } from './analyse.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
+import { resolveMapsLink } from './gmaps.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff' }
@@ -101,14 +102,29 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   // ---- address search (OpenStreetMap). Only the review desk uses it, one request a second. ----
   const geoCache = new Map()
   let geoNext = 0
+  // Indian street addresses are often missing from OpenStreetMap, so drop the most exact parts until something is found.
   async function geocode(q) {
     q = q.trim().slice(0, 200)
     if (q.length < 3) throw new Oops(400, 'Type at least three letters')
+    // "Opposite St. Martin's Hospital" is found as "St. Martin's Hospital".
+    const parts = q.split(',').map((x) => x.trim().replace(/^(?:opp(?:osite)?\.?|near|behind|beside|next to|nr\.?)\s+/i, '').trim()).filter(Boolean)
+    const town = parts.at(-1)
+    const tries = [q, ...parts.slice(0, -1).map((x) => `${x}, ${town}`), ...(parts.length > 1 ? [town] : [])]
+    const seen = new Set()
+    for (const [i, t] of tries.entries()) {
+      if (seen.has(t) || seen.size >= 6) continue
+      seen.add(t)
+      const out = await geocodeOnce(t)
+      if (out.length) return i ? out.map((x) => ({ ...x, near: true, label: `Near ${t.split(',')[0]}: ${x.label}` })) : out
+    }
+    return []
+  }
+  async function geocodeOnce(q) {
     if (geoCache.has(q)) return geoCache.get(q)
     const wait = Math.max(0, geoNext - Date.now())
     geoNext = Date.now() + wait + 1100
     await new Promise((r) => setTimeout(r, wait))
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q, format: 'jsonv2', limit: 6, 'accept-language': 'en' })}`,
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q, format: 'jsonv2', limit: 6, countrycodes: 'in', 'accept-language': 'en' })}`,
       { headers: { 'user-agent': `suvai-map/0.1 (${env.CONTACT_EMAIL || 'self-hosted'})` }, signal: AbortSignal.timeout(15000) })
     if (!r.ok) throw new Oops(502, 'Address search is not answering. Click the map to place the pin instead')
     const out = (await r.json()).map((x) => ({ label: x.display_name, lat: Number(x.lat), lng: Number(x.lon) }))
@@ -165,6 +181,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const desk = {
     'GET state': () => deskState(),
     'GET geocode': (_, __, url) => geocode(url.searchParams.get('q') || ''),
+    'GET mapslink': (_, __, url) => resolveMapsLink(fetch, url.searchParams.get('url')).catch((e) => fail(e.status || 502, e.status ? e.message : 'Could not open that link. Try the full link from your browser\'s address bar')),
     'POST playlist': async (b) => {
       if (!playlistId(b.url)) fail(400, 'That is not a playlist link. It should contain "list="')
       data.playlistUrl = String(b.url).trim()

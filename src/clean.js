@@ -9,6 +9,8 @@ export function seconds(v) {
 }
 
 // What makes a place fit Suvai Map: small, homely, cheap, clean, open for everyday meals.
+import { isMapsLink } from './gmaps.js'
+
 export const KINDS = ['home', 'mess', 'tiffin', 'stall', 'canteen', 'other']
 export const MEALS = ['breakfast', 'lunch', 'dinner']
 export const HYGIENE = ['clean-kitchen', 'covered-food', 'safe-water', 'fresh-daily', 'clean-serving']
@@ -39,6 +41,7 @@ export function cleanPlace(p = {}) {
     meals: MEALS.filter((m) => pick(p.meals, MEALS).includes(m)),
     mealPrice: num(p.mealPrice) !== null && num(p.mealPrice) >= 0 ? num(p.mealPrice) : null,
     monthly: yes(p.monthly), parcel: yes(p.parcel),
+    mapsUrl: isMapsLink(p.mapsUrl) ? link(p.mapsUrl) : '',
     hygiene: HYGIENE.filter((x) => pick(p.hygiene, HYGIENE).includes(x)), notes: text(p.notes, 400),
     lat: onMap ? lat : null, lng: onMap ? lng : null,
   }

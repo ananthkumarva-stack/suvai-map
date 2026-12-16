@@ -73,7 +73,7 @@ function show(id, push = true) {
     h('p', { class: 'where' }, p.address || [p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', ')),
     h('div', { class: 'acts' },
       h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}` }, 'Directions'),
-      !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.name, p.area, p.city].filter(Boolean).join(', '))}` }, 'Hours and photos on Google Maps')),
+      !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.name, p.area, p.city].filter(Boolean).join(', '))}` }, p.mapsUrl ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
     h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
       fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),
       fact('Cuisine', p.cuisine), fact('Food', DIET[p.diet]), fact('Hours', p.hours),

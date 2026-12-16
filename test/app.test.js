@@ -7,6 +7,7 @@ import { createApp } from '../src/server.js'
 import { playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
 import { guess } from '../src/guess.js'
+import { isMapsLink, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
 
 const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
 const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
@@ -54,6 +55,20 @@ test('guesses a first draft from the title and description', () => {
   assert.deepEqual([g.name, g.address, g.city, g.hours, g.phone, g.kind, g.meals, g.mapLink],
     ['Sri Murugan Idli Kadai', '12, Big Street, Kumbakonam', 'Kumbakonam', '6 am to 10 am', '98765 43210', 'tiffin', ['breakfast'], 'https://maps.app.goo.gl/abc123'])
   assert.equal(guess({ title: 'Nothing here', description: '' }).name, '')
+})
+
+test('reads Google Maps links, short ones too, and nothing else', async () => {
+  const full = 'https://www.google.com/maps/place/Santhi+Tiffin+Center/@10.95,79.37,17z/data=!3m1!4b1!4m6!3m5!1sX!8m2!3d10.9601!4d79.3845'
+  assert.deepEqual(readMapsLink(full), { lat: 10.9601, lng: 79.3845, name: 'Santhi Tiffin Center' })
+  assert.ok(isMapsLink('https://maps.app.goo.gl/abc') && isMapsLink('https://maps.google.co.in/?q=1,2'))
+  for (const u of ['https://evil.test/maps', 'https://google.com.evil.test/maps/x', 'javascript:alert(1)', 'https://www.google.com/search?q=x']) assert.equal(isMapsLink(u), false)
+  const seen = []
+  const fetch = async (u) => { seen.push(u); return { headers: { get: () => (u.includes('goo.gl') ? full : null) } } }
+  const r = await resolveMapsLink(fetch, 'https://maps.app.goo.gl/abc')
+  assert.deepEqual([r.lat, r.url, seen.length], [10.9601, 'https://maps.app.goo.gl/abc', 1])
+  await assert.rejects(resolveMapsLink(fetch, 'https://evil.test/x'), /not a Google Maps link/)
+  assert.equal(cleanPlace({ mapsUrl: 'https://evil.test/maps' }).mapsUrl, '')
+  assert.equal(cleanPlace({ mapsUrl: 'https://maps.app.goo.gl/abc' }).mapsUrl, 'https://maps.app.goo.gl/abc')
 })
 
 test('playlist to map, and back', async () => {
@@ -142,6 +157,21 @@ test('a busy Gemini is retried, then the second model is tried', async () => {
   const out = await analyse(fetch, { key: 'k', model: 'm1' }, { id: A, title: 't', channel: 'c' }, { waits: [1], wait: async () => {} })
   assert.deepEqual([asked, out[0].name], [['m1', 'm1', 'gemini-3.6-flash'], 'R1'])
   app.server.close()
+})
+
+test('address search falls back to landmarks and the town', async () => {
+  const asked = []
+  const fetch = async (u) => {
+    const q = new URL(u).searchParams.get('q'); asked.push(q)
+    return reply(q === "St. Martin's Hospital, Kumbakonam" ? [{ display_name: 'Hospital', lat: '10.96', lon: '79.38' }] : [])
+  }
+  const t = await start({ fetch })
+  try {
+    await t.login()
+    const r = await t.call('GET', '/api/desk/geocode?q=' + encodeURIComponent("Santhi Tiffin Center, Opposite St. Martin's Hospital, Kumbakonam"))
+    assert.deepEqual(r.body, [{ label: "Near St. Martin's Hospital: Hospital", lat: 10.96, lng: 79.38, near: true }])
+    assert.equal(asked.length, 3)
+  } finally { t.stop() }
 })
 
 test('safe by default', async () => {
