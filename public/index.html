@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/vendor/madurai/400.css"><link rel="stylesheet" href="/vendor/madurai/600.css"><link rel="stylesheet" href="/vendor/thambi/700.css">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/style.css">
+<title>Suvai Map: restaurants from food reviews</title><meta name="description" content="Restaurants from a hand-picked playlist of food review videos, on a map."></head>
+<body><div class="app">
+<div class="side">
+ <header class="top"><h1>Suvai Map</h1><p>Places worth the trip, from food reviews we love</p>
+  <form class="filters" id="filters" role="search">
+   <input class="wide" name="q" type="search" placeholder="Restaurant, dish or area" aria-label="Search restaurant, dish or area">
+   <select name="city" aria-label="City"><option value="">All cities</option></select>
+   <select name="diet" aria-label="Veg or non-veg"><option value="">Veg and non-veg</option><option value="veg">Veg only</option><option value="nonveg">Serves non-veg</option></select>
+   <select name="cuisine" aria-label="Cuisine"><option value="">All cuisines</option></select>
+   <select name="channel" aria-label="Reviewer"><option value="">All reviewers</option></select>
+  </form></header>
+ <p class="sample" id="sample" hidden>These are made-up examples. They disappear when you approve your first restaurant.</p>
+ <main class="scroll" id="scroll"><div id="listing"><p class="count" id="count" aria-live="polite"></p><ul class="list" id="list"></ul></div><article class="detail" id="detail" hidden></article></main>
+</div>
+<div id="map" role="region" aria-label="Map of restaurants"></div>
+</div><script src="/vendor/leaflet/leaflet.js"></script><script type="module" src="/map.js"></script></body></html>

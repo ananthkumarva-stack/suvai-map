@@ -1,0 +1,121 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createApp } from '../src/server.js'
+import { playlistId, videoId, parseFeed } from '../src/youtube.js'
+import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
+
+const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
+const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
+const reply = (b, ok = true) => ({ ok, status: ok ? 200 : 404, json: async () => b, text: async () => b })
+
+async function start({ fetch, env = {} } = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const app = await createApp({ env: { ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, log() {} })
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  let cookie = ''
+  const call = async (method, p, body) => {
+    const r = await globalThis.fetch(base + p, { method, headers: { cookie, ...(body && { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body) })
+    if (r.headers.get('set-cookie')) cookie = r.headers.get('set-cookie').split(';')[0]
+    return { status: r.status, body: await r.json().catch(() => null) }
+  }
+  return { app, dir, call, base, stop: () => app.server.close(), login: () => call('POST', '/api/desk/login', { password: 'open sesame' }) }
+}
+
+test('reads links, and refuses look-alike sites', () => {
+  assert.equal(playlistId(`https://www.youtube.com/playlist?list=${LIST}`), LIST)
+  assert.equal(playlistId(`https://youtube.com.evil.test/playlist?list=${LIST}`), null)
+  for (const u of [A, `https://youtu.be/${A}?t=3`, `https://m.youtube.com/watch?v=${A}&list=x`, `https://youtube.com/shorts/${A}`]) assert.equal(videoId(u), A)
+  assert.equal(videoId('https://example.com/watch?v=' + A), null)
+})
+
+test('reads the public feed', () => {
+  const [v] = parseFeed(`<feed>${entry(A, 'Tom &amp; Jerry &lt;b&gt;')}</feed>`)
+  assert.deepEqual([v.id, v.title, v.channel, v.description], [A, 'Tom & Jerry <b>', 'Chan & Co', 'Hi'])
+})
+
+test('cleans what is typed or drafted', () => {
+  assert.equal(seconds('1:02:03'), 3723); assert.equal(seconds('soon'), null)
+  assert.equal(cleanPlace({ name: 'x', website: 'javascript:alert(1)' }).website, '')
+  assert.equal(cleanPlace({ lat: '', lng: '' }).lat, null)
+  assert.equal(cleanPlace({ lat: 99, lng: 10 }).lat, null)
+  assert.deepEqual(cleanReview({ dishes: [{ name: 'Dosa', price: '', time: '2:05' }, { name: ' ' }] }).dishes, [{ name: 'Dosa', price: null, at: 125, note: '' }])
+})
+
+test('playlist to map, and back', async () => {
+  let feed = entry(A, 'One') + entry(B, 'Two')
+  const t = await start({ fetch: async () => reply(feed) })
+  try {
+    assert.ok((await t.call('GET', '/api/places')).body.places.every((p) => p.sample))
+    assert.equal((await t.call('GET', '/api/desk/state')).status, 401)
+    assert.equal((await t.call('POST', '/api/desk/login', { password: 'no' })).status, 401)
+    await t.login()
+    assert.equal((await t.call('POST', '/api/desk/playlist', { url: LIST })).body.added, 2)
+    assert.equal((await t.call('POST', '/api/desk/sync', {})).body.added, 0)
+    const ok = { place: { name: 'Mess', city: 'Erode', lat: 11.3, lng: 77.7, diet: 'nonveg' }, review: { verdict: 'Good', dishes: [{ name: 'Meals', price: 120, time: '1:00' }] } }
+    assert.equal((await t.call('POST', `/api/desk/videos/${A}/approve`, { place: { name: 'No pin' } })).status, 400)
+    const p = (await t.call('POST', `/api/desk/videos/${A}/approve`, ok)).body
+    await t.call('POST', `/api/desk/videos/${B}/approve`, { placeId: p.id, review: { verdict: 'Also good' } })
+    const { places } = (await t.call('GET', '/api/places')).body
+    assert.equal(places.length, 1); assert.equal(places[0].reviews.length, 2); assert.equal(places[0].reviews[0].video.title, 'One')
+    // A sync must not undo approved work, and data must survive a restart.
+    await t.call('POST', '/api/desk/sync', {})
+    const again = await createApp({ env: {}, dataDir: t.dir })
+    assert.equal(again.store.data.videos[A].status, 'done')
+    await t.call('DELETE', `/api/desk/places/${p.id}`, {})
+    assert.equal((await t.call('GET', '/api/desk/state')).body.videos.every((v) => v.status === 'new'), true)
+  } finally { t.stop() }
+})
+
+test('with a key, a video taken out of the playlist leaves the map', async () => {
+  let ids = [A, B]
+  const fetch = async (u) => reply(String(u).includes('playlistItems') ? { items: ids.map((videoId) => ({ contentDetails: { videoId } })) } : { items: ids.map((id) => ({ id, snippet: { title: id, channelTitle: 'C', publishedAt: '2026-01-01T00:00:00Z' } })) })
+  const t = await start({ fetch, env: { YOUTUBE_API_KEY: 'k', PLAYLIST_URL: LIST } })
+  try {
+    await t.login(); await t.call('POST', '/api/desk/sync', {})
+    await t.call('POST', `/api/desk/videos/${A}/approve`, { place: { name: 'X', lat: 1, lng: 1 }, review: {} })
+    ids = [B]; await t.call('POST', '/api/desk/sync', {})
+    assert.ok((await t.call('GET', '/api/places')).body.places.every((p) => p.sample))
+    ids = [A, B]; await t.call('POST', '/api/desk/sync', {})
+    assert.equal((await t.call('GET', '/api/places')).body.places[0].name, 'X')
+  } finally { t.stop() }
+})
+
+test('Gemini drafts wait for approval and stop at the daily limit', async () => {
+  let asked = 0
+  const fetch = async (u) => {
+    if (!String(u).includes('generativelanguage')) return reply(entry(A, 'One') + entry(B, 'Two'))
+    asked++
+    return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: [{ name: 'R1', dishes: [{ name: 'Dosa', price: 50, time: '0:30' }] }, { name: 'R2', dishes: [] }] }) }] } }] })
+  }
+  const t = await start({ fetch, env: { GEMINI_API_KEY: 'k', GEMINI_DAILY_LIMIT: '1' } })
+  try {
+    await t.login(); await t.call('POST', '/api/desk/playlist', { url: LIST })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(asked, 1)
+    const v = (await t.call('GET', '/api/desk/state')).body.videos.find((x) => x.drafts)
+    assert.equal(v.drafts[0].dishes[0].at, 30)
+    assert.ok((await t.call('GET', '/api/places')).body.places.every((p) => p.sample))
+    await t.call('POST', `/api/desk/videos/${v.id}/approve`, { draftIndex: 0, place: { name: 'R1', lat: 1, lng: 1 }, review: {} })
+    const left = (await t.call('GET', '/api/desk/state')).body.videos.find((x) => x.id === v.id)
+    assert.deepEqual([left.status, left.drafts.map((d) => d.name)], ['new', ['R2']])
+  } finally { t.stop() }
+})
+
+test('safe by default', async () => {
+  const t = await start({ fetch: async () => reply('', false) })
+  try {
+    for (const p of ['/../package.json', '/%2e%2e/package.json', '/vendor/leaflet/..%2f..%2fpackage.json', '/.env']) assert.equal((await fetch(t.base + p)).status, 404)
+    assert.equal((await fetch(t.base + '/')).status, 200)
+    assert.equal((await fetch(t.base + '/vendor/leaflet/leaflet.js')).status, 200)
+    for (let i = 0; i < 10; i++) await t.call('POST', '/api/desk/login', { password: 'x' })
+    assert.equal((await t.call('POST', '/api/desk/login', { password: 'open sesame' })).status, 429)
+  } finally { t.stop() }
+  const none = await start({ env: { ADMIN_PASSWORD: '' } })
+  assert.equal((await none.call('POST', '/api/desk/login', { password: '' })).status, 403); none.stop()
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-')); await writeFile(path.join(dir, 'suvai.json'), '{broken')
+  await assert.rejects(createApp({ env: {}, dataDir: dir }), /Cannot read/)
+})

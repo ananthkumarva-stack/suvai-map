@@ -1,0 +1,19 @@
+name: suvai-map
+services:
+  web:
+    image: suvai-map:local
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    env_file:
+      - path: .env
+        required: false
+    ports: ["${PORT_ON_HOST:-8090}:8080"]
+    volumes: [data:/data]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:

@@ -1,0 +1,31 @@
+# Every push to main is tested. Only commits that pass reach the "live" branch,
+# and "live" is the only branch the home server installs.
+name: Test and release
+on:
+  push: { branches: [main] }
+  pull_request:
+concurrency: { group: "release-${{ github.ref }}" }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - name: Start the real container and wait until it is healthy
+        run: docker compose up -d --build --wait --wait-timeout 90 && curl -fsS localhost:8090/api/places > /dev/null
+      - if: failure()
+        run: docker compose logs
+  release:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git push origin HEAD:refs/heads/live

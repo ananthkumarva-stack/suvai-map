@@ -1,0 +1,122 @@
+import { h, clock, day, tiles, DIET } from './common.js'
+
+const root = document.getElementById('desk'), toast = document.getElementById('toast')
+let state, tab = 'new', hushAt
+const say = (m) => { toast.textContent = m; toast.hidden = false; clearTimeout(hushAt); hushAt = setTimeout(() => { toast.hidden = true }, 6000) }
+
+async function call(method, path, data) {
+  const r = await fetch('/api/desk/' + path, { method, ...(method !== 'GET' && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(data || {}) }) })
+  const j = await r.json().catch(() => ({}))
+  if (r.status === 401 && path !== 'login') { signIn(); throw new Error('Sign in again') }
+  if (!r.ok) throw new Error(j.error || 'Something went wrong')
+  return j
+}
+// Runs a button's action once at a time and shows what went wrong.
+const act = (fn) => async (e) => {
+  e.preventDefault()
+  const b = e.submitter || e.currentTarget
+  if (b.disabled) return
+  b.disabled = true
+  try { await fn(e) } catch (x) { say(x.message) } finally { b.disabled = false }
+}
+const field = (label, name, value = '', extra = {}) => h('label', { class: extra.wide ? 'wide' : '' }, label, h('input', { name, value: value ?? '', ...extra, wide: null }))
+
+function signIn() {
+  root.replaceChildren(h('div', { class: 'box', style: 'max-width:420px;margin:12vh auto' }, h('h1', { style: 'margin-bottom:12px' }, 'Review desk'),
+    h('form', { onsubmit: act(async (e) => { await call('POST', 'login', { password: e.target.password.value }); await refresh() }) },
+      field('Password', 'password', '', { type: 'password', autocomplete: 'current-password', required: true }), h('button', { class: 'btn', style: 'margin-top:12px' }, 'Sign in'))))
+}
+
+async function refresh() { state = await call('GET', 'state'); home() }
+
+function home() {
+  const s = state.lastSync
+  const live = state.videos.filter((v) => !v.gone)
+  const groups = { new: ['To review', live.filter((v) => v.status === 'new')], done: ['On the map', state.places], skipped: ['Skipped', live.filter((v) => v.status === 'skipped')] }
+  root.replaceChildren(
+    h('div', { class: 'bar' }, h('h1', {}, 'Review desk'), h('a', { href: '/' }, 'Open the map')),
+    h('div', { class: 'box' },
+      h('form', { class: 'row', onsubmit: act(async (e) => { const r = await call('POST', 'playlist', { url: e.target.url.value }); say(`Playlist saved. ${r.added} new videos`); await refresh() }) },
+        field('Playlist link', 'url', state.playlistUrl, { placeholder: 'https://www.youtube.com/playlist?list=…', required: true }), h('button', { class: 'btn' }, 'Save and check now')),
+      s && h('p', { class: 'note' + (s.ok ? '' : ' bad') }, `Last checked ${new Date(s.at).toLocaleString()}. ${s.ok ? `${s.added} new.` : s.message}`),
+      !state.hasYouTubeKey && h('p', { class: 'note' }, 'Without a YouTube key, only the newest 15 videos are read. Add older ones below.'),
+      !state.hasGemini && h('p', { class: 'note' }, 'Without a Gemini key, you fill in the restaurant and dishes yourself.'),
+      h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const r = await call('POST', 'videos', { url: e.target.url.value }); say(r.already ? 'That video is already here' : 'Video added'); await refresh() }) },
+        field('Add one video', 'url', '', { placeholder: 'https://youtu.be/…', required: true }), h('button', { class: 'btn plain' }, 'Add video'))),
+    h('div', { class: 'tabs', role: 'tablist' }, Object.entries(groups).map(([k, [name, list]]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { tab = k; home() } }, `${name} (${list.length})`))),
+    h('ul', { class: 'vids' }, groups[tab][1].length ? groups[tab][1].map(tab === 'done' ? placeRow : videoRow) : h('li', { class: 'empty', style: 'display:block' }, { new: 'No videos waiting. Add some to your playlist, then check now.', done: 'No restaurants yet.', skipped: 'Nothing skipped.' }[tab])))
+}
+
+const thumb = (id) => h('img', { src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, alt: '', loading: 'lazy' })
+function videoRow(v) {
+  return h('li', {}, thumb(v.id), h('div', {}, h('strong', {}, v.title), h('small', {}, [v.channel, day(v.publishedAt)].filter(Boolean).join(', ')),
+    v.drafts?.length ? h('small', { style: 'display:block' }, `Found: ${v.drafts.map((d) => d.name).join(', ')}`) : v.drafts && h('small', { style: 'display:block' }, 'No restaurant found in the video'),
+    v.error && h('small', { class: 'bad', style: 'display:block' }, v.error)),
+  h('div', { class: 'do' }, v.status === 'skipped'
+    ? h('button', { class: 'btn plain', onclick: act(async () => { await call('POST', `videos/${v.id}/restore`); await refresh() }) }, 'Bring back')
+    : [h('button', { class: 'btn plain', onclick: act(async () => { await call('POST', `videos/${v.id}/skip`); await refresh() }) }, 'Skip'), h('button', { class: 'btn', onclick: () => edit(v) }, 'Review')]))
+}
+function placeRow(p) {
+  return h('li', {}, p.reviews[0] ? thumb(p.reviews[0].videoId) : h('span', { class: 'noimg' }), h('div', {}, h('strong', {}, p.name), h('small', {}, [p.area, p.city].filter(Boolean).join(', '), `, ${p.reviews.length} ${p.reviews.length === 1 ? 'video' : 'videos'}`)),
+    h('div', { class: 'do' }, h('button', { class: 'btn plain', onclick: act(async () => { if (!confirm(`Remove ${p.name} from the map? Its videos go back to "To review".`)) return; await call('DELETE', `places/${p.id}`); await refresh() }) }, 'Remove'),
+      h('button', { class: 'btn', onclick: () => edit(null, p) }, 'Edit')))
+}
+
+// Reviews a video (v) or edits a restaurant already on the map (p).
+function edit(v, p, draftIndex = 0) {
+  const d = p || v.drafts?.[draftIndex] || {}
+  let pos = d.lat != null ? [d.lat, d.lng] : null, pin
+  const dishes = h('div')
+  const addDish = (x = {}) => {
+    const row = h('div', { class: 'dish' }, h('input', { placeholder: 'Dish', value: x.name || '', 'aria-label': 'Dish' }), h('input', { placeholder: 'Price ₹', type: 'number', min: 0, step: 'any', value: x.price ?? '', 'aria-label': 'Price in rupees' }),
+      h('input', { placeholder: 'Time 2:15', value: clock(x.at), 'aria-label': 'Time in video', pattern: '\\d+(:[0-5]?\\d){0,2}' }), h('input', { placeholder: 'Note', value: x.note || '', 'aria-label': 'Note' }), h('button', { type: 'button', 'aria-label': 'Remove dish', onclick: () => row.remove() }, '×'))
+    dishes.append(row)
+  }
+  if (v) { (d.dishes || []).forEach(addDish); if (!d.dishes?.length) addDish() }
+  const hits = h('ul', { class: 'hits' }), pick = h('div', { id: 'pick' })
+  const query = h('input', { value: [d.name, d.area, d.city].filter(Boolean).join(', '), 'aria-label': 'Search for the place' })
+  const existing = h('select', { name: 'placeId', onchange: () => { fresh.hidden = Boolean(existing.value); fresh.querySelectorAll('[required]').forEach((x) => { x.disabled = fresh.hidden }) } }, h('option', { value: '' }, 'New restaurant'), state.places.map((x) => h('option', { value: x.id }, `${x.name}, ${x.city}`)))
+  const put = (lat, lng, zoom) => {
+    pos = [lat, lng]
+    if (pin) pin.setLatLng(pos)
+    else pin = L.marker(pos, { draggable: true, icon: L.divIcon({ className: 'pin on', iconSize: [24, 24], html: '<span class="mark veg"></span>' }) }).on('dragend', () => { const q = pin.getLatLng(); pos = [q.lat, q.lng] }).addTo(map)
+    if (zoom) map.setView(pos, zoom)
+  }
+  const find = act(async () => {
+    const list = await call('GET', 'geocode?q=' + encodeURIComponent(query.value))
+    hits.replaceChildren(...(list.length ? list.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => { put(x.lat, x.lng, 17); hits.replaceChildren() } }, x.label))) : [h('li', { class: 'note' }, 'Not found. Try only the street or area, then click the exact spot on the map.')]))
+  })
+  query.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(e) })
+  const fresh = h('div', {}, h('h2', {}, 'Restaurant'), h('div', { class: 'grid' },
+    field('Name', 'name', d.name, { wide: true, required: true }), field('Area', 'area', d.area), field('City or town', 'city', d.city, { required: true }), field('Address', 'address', d.address, { wide: true }), field('Cuisine', 'cuisine', d.cuisine),
+    h('label', {}, 'Food', h('select', { name: 'diet' }, Object.entries(DIET).map(([k, t]) => h('option', { value: k, selected: (d.diet || 'unknown') === k }, t)))), field('Hours', 'hours', d.hours), field('Phone', 'phone', d.phone), field('Website', 'website', d.website, { wide: true, type: 'url' })),
+  h('h2', {}, 'Location'), h('div', { class: 'row' }, h('label', {}, 'Search, then check the pin', query), h('button', { type: 'button', class: 'btn plain', onclick: find }, 'Search')), hits, pick, h('p', { class: 'note' }, 'Click the map or drag the pin to the exact door.'))
+
+  const more = h('input', { type: 'checkbox', style: 'width:20px;min-height:20px;margin:0 8px 0 0;vertical-align:middle' })
+  const save = act(async (e) => {
+    const f = Object.fromEntries(new FormData(e.target))
+    const place = { ...f, lat: pos?.[0], lng: pos?.[1] }
+    if (p) await call('PUT', `places/${p.id}`, place)
+    else await call('POST', `videos/${v.id}/approve`, { placeId: f.placeId, place, more: more.checked, ...(v.drafts?.length && { draftIndex }),
+      review: { verdict: f.verdict, dishes: [...dishes.children].map((r) => { const [name, price, time, note] = [...r.querySelectorAll('input')].map((i) => i.value); return { name, price, time, note } }) } })
+    say(p ? 'Saved' : 'On the map'); await refresh(); scrollTo(0, 0)
+  })
+  root.replaceChildren(h('div', { class: 'bar' }, h('button', { class: 'back', onclick: home }, '← Review desk')),
+    h('form', { class: v ? 'edit' : '', onsubmit: save },
+      v && h('div', {}, h('iframe', { class: 'player', title: v.title, allow: 'encrypted-media; picture-in-picture; fullscreen', allowFullscreen: true, src: `https://www.youtube-nocookie.com/embed/${v.id}` }),
+        h('p', { class: 'credit' }, h('a', { href: `https://www.youtube.com/watch?v=${v.id}`, target: '_blank', rel: 'noopener' }, v.title), ` by ${v.channel}`),
+        v.drafts?.length > 1 && h('p', { class: 'acts' }, v.drafts.map((x, i) => h('button', { type: 'button', class: 'btn' + (i === draftIndex ? '' : ' plain'), onclick: () => edit(v, null, i) }, x.name))),
+        d.evidence && h('p', { class: 'note' }, `How it was identified: ${d.evidence}`),
+        state.hasGemini && h('button', { type: 'button', class: 'btn plain', style: 'margin-top:8px', onclick: act(async () => { say('Watching the video. This can take a minute'); const n = await call('POST', `videos/${v.id}/draft`); if (n.error) throw new Error(n.error); state = await call('GET', 'state'); edit(n) }) }, v.drafts ? 'Watch it again' : 'Fill in from the video'),
+        v.description && [h('h2', {}, 'Video description'), h('div', { class: 'desc' }, v.description)]),
+      h('div', {}, v && state.places.length > 0 && h('label', {}, 'Add to', existing), fresh,
+        v && [h('h2', {}, 'The review'), h('label', {}, 'Verdict in your own words', h('textarea', { name: 'verdict', rows: 2, maxLength: 400, value: d.verdict || '' })), h('h2', {}, 'Dishes'), dishes, h('button', { type: 'button', class: 'btn plain', onclick: () => addDish() }, 'Add dish'),
+          h('p', { style: 'margin-top:16px' }, h('label', { style: 'color:inherit' }, more, 'This video has another restaurant to add'))],
+        h('div', { class: 'acts' }, h('button', { class: 'btn' }, p ? 'Save' : 'Put on the map'), h('button', { type: 'button', class: 'btn plain', onclick: home }, 'Cancel')))))
+  const map = tiles(L.map(pick).setView(pos || [10.8, 78.6], pos ? 17 : 7))
+  map.on('click', (e) => put(e.latlng.lat, e.latlng.lng))
+  if (pos) put(...pos)
+  scrollTo(0, 0)
+}
+
+refresh().catch(() => {})
