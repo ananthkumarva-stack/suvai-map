@@ -36,6 +36,16 @@ input, select, textarea { width: 100%; border: 1px solid #9fb0a6; border-radius:
 .filters { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
 .filters .wide { grid-column: 1 / -1 }
 .filters input, .filters select { border-color: transparent; color: var(--ink) }
+.filters .check { display: flex; align-items: center; gap: 8px; color: #fff; font-size: 15px; margin: 0 }
+.filters .check input { width: 20px; min-height: 20px; margin: 0; accent-color: var(--turmeric) }
+.clean { background: var(--wash); border-radius: 8px; padding: 12px 16px; margin-top: 12px }
+.clean h3 { font-size: 18px; margin: 0 0 4px }
+.clean ul { margin: 0; padding-left: 0; list-style: none }
+.clean li::before { content: '✓ '; color: var(--veg); font-weight: 700 }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 4px }
+.checks label { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 15px }
+.checks input { width: 20px; min-height: 20px; margin: 0 }
+.warn { background: #fdf1cf; border-radius: 8px; padding: 10px 12px; margin-top: 8px }
 .sample { background: #fdf1cf; padding: 10px 20px; font-size: 15px }
 .scroll { overflow-y: auto; flex: 1; min-height: 0 }
 .count { padding: 12px 20px 4px; color: var(--mute); font-size: 15px }

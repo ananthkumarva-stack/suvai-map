@@ -1,4 +1,4 @@
-import { h, clock, mark, day, tiles, DIET } from './common.js'
+import { h, clock, mark, day, tiles, DIET, KIND, MEAL, HYGIENE, rupees } from './common.js'
 
 const $ = (id) => document.getElementById(id)
 const form = $('filters')
@@ -7,11 +7,13 @@ L.control.zoom({ position: 'topright' }).addTo(map)
 let places = [], pins = new Map(), open = null, listScroll = 0
 
 const icon = (p, on) => L.divIcon({ className: 'pin' + (on ? ' on' : ''), iconSize: [24, 24], html: `<span class="mark ${p.diet}"></span>` })
-const words = (p) => [p.name, p.area, p.city, p.cuisine, ...p.reviews.flatMap((r) => r.dishes.map((d) => d.name))].join(' ').toLowerCase()
+const words = (p) => [p.name, p.area, p.city, p.cuisine, KIND[p.kind], p.notes, ...p.reviews.flatMap((r) => r.dishes.map((d) => d.name))].join(' ').toLowerCase()
 
 function matches(p, f) {
   return (!f.q || f.q.toLowerCase().trim().split(/\s+/).every((w) => words(p).includes(w)))
-    && (!f.city || p.city === f.city) && (!f.cuisine || p.cuisine === f.cuisine)
+    && (!f.city || p.city === f.city) && (!f.kind || p.kind === f.kind)
+    && (!f.meal || p.meals?.includes(f.meal)) && (!f.price || (p.mealPrice != null && p.mealPrice <= Number(f.price)))
+    && (!f.monthly || p.monthly)
     && (!f.diet || (f.diet === 'veg' ? p.diet === 'veg' : ['nonveg', 'both'].includes(p.diet)))
     && (!f.channel || p.reviews.some((r) => r.video?.channel === f.channel))
 }
@@ -22,14 +24,16 @@ function draw(fit) {
   for (const p of shown) {
     pins.set(p.id, L.marker([p.lat, p.lng], { icon: icon(p, p.id === open), title: p.name, alt: p.name, riseOnHover: true }).on('click', () => show(p.id)).addTo(map))
   }
-  $('count').textContent = shown.length === 1 ? '1 restaurant' : `${shown.length} restaurants`
+  $('count').textContent = shown.length === 1 ? '1 place' : `${shown.length} places`
   $('list').replaceChildren(...shown.map((p) => h('li', {}, h('button', { onclick: () => show(p.id) },
     mark(p.diet), h('strong', {}, p.name),
-    h('span', { class: 'sub' }, [[p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', '), p.cuisine].filter(Boolean).join(' · ')),
-    h('span', { class: 'sub' }, p.reviews[0].dishes.slice(0, 3).map((d) => d.name).join(', '))))))
+    h('span', { class: 'sub' }, [[p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', '), KIND[p.kind]].filter(Boolean).join(' · ')),
+    h('span', { class: 'sub' }, [meals(p), p.mealPrice != null && `meal ${rupees(p.mealPrice)}`, p.monthly && 'monthly plan'].filter(Boolean).join(' · '))))))
   if (!shown.length) $('list').replaceChildren(h('li', { class: 'empty' }, 'Nothing matches. ', h('button', { class: 'btn plain', style: 'width:auto;display:inline-block;margin-top:8px', onclick: () => { form.reset(); draw(true) } }, 'Clear filters')))
   if (fit && shown.length) map.fitBounds(L.latLngBounds(shown.map((p) => [p.lat, p.lng])).pad(0.15), { maxZoom: 14 })
 }
+
+const meals = (p) => (p.meals || []).map((m) => MEAL[m]).join(', ')
 
 function review(r, city) {
   const box = h('section', { class: 'review' })
@@ -48,10 +52,10 @@ function review(r, city) {
   if (r.verdict) box.append(h('p', { class: 'verdict' }, r.verdict))
   if (r.dishes.length) {
     const when = v && day(v.publishedAt)
-    box.append(h('h3', {}, 'Dishes in this video'))
+    box.append(h('h3', {}, v ? 'Dishes in this video' : 'Dishes'))
     if (r.dishes.some((d) => d.price != null)) box.append(h('p', { class: 'credit', style: 'margin:0 0 4px' }, when ? `Prices as of ${when}` : 'Prices as shown in the video'))
     box.append(h('ul', { class: 'dishes' }, r.dishes.map((d) => h('li', {}, h('span', {}, d.name, d.note && h('small', {}, d.note)),
-      h('span', { class: 'price' }, d.price != null ? `₹${d.price.toLocaleString('en-IN')}` : ''),
+      h('span', { class: 'price' }, rupees(d.price)),
       d.at == null ? h('span') : v ? h('button', { class: 'jump', 'aria-label': `Play from ${clock(d.at)}, ${d.name}`, onclick: () => play(d.at) }, clock(d.at)) : h('span', { class: 'credit', style: 'margin:0;min-width:48px;text-align:right' }, clock(d.at))))))
   }
   return box
@@ -64,14 +68,18 @@ function show(id, push = true) {
   open = id
   const fact = (k, v) => (v ? [h('dt', {}, k), h('dd', {}, v)] : [])
   $('detail').replaceChildren(
-    h('button', { class: 'back', onclick: () => hide() }, '← All restaurants'),
+    h('button', { class: 'back', onclick: () => hide() }, '← All places'),
     h('h2', {}, mark(p.diet), h('span', {}, p.name)),
     h('p', { class: 'where' }, p.address || [p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', ')),
     h('div', { class: 'acts' },
       h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}` }, 'Directions'),
       !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.name, p.area, p.city].filter(Boolean).join(', '))}` }, 'Hours and photos on Google Maps')),
-    h('dl', { class: 'facts' }, fact('Cuisine', p.cuisine), fact('Food', DIET[p.diet]), fact('Hours', p.hours),
+    h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
+      fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),
+      fact('Cuisine', p.cuisine), fact('Food', DIET[p.diet]), fact('Hours', p.hours),
       fact('Phone', p.phone && h('a', { href: 'tel:' + p.phone.replace(/[^\d+]/g, '') }, p.phone)), fact('Website', p.website && h('a', { href: p.website, target: '_blank', rel: 'noopener' }, new URL(p.website).hostname))),
+    p.notes && h('p', { class: 'verdict' }, p.notes),
+    p.hygiene?.length > 0 && h('section', { class: 'clean' }, h('h3', {}, 'Cleanliness we checked'), h('ul', {}, p.hygiene.map((x) => h('li', {}, HYGIENE[x])))),
     ...p.reviews.map((r) => review(r)))
   $('listing').hidden = true; $('detail').hidden = false
   $('scroll').scrollTop = 0
@@ -97,11 +105,12 @@ try {
   if (!r.ok) throw new Error()
   places = (await r.json()).places
   $('sample').hidden = !places.some((p) => p.sample)
-  fill('city', places.map((p) => p.city)); fill('cuisine', places.map((p) => p.cuisine))
+  fill('city', places.map((p) => p.city))
+  form.kind.append(...Object.entries(KIND).filter(([k]) => places.some((p) => p.kind === k)).map(([k, t]) => h('option', { value: k }, t)))
   fill('channel', places.flatMap((p) => p.reviews.map((x) => x.video?.channel)))
   form.channel.disabled = form.channel.options.length < 2
   draw(true)
   if (location.hash) show(location.hash.slice(1), false)
 } catch {
-  $('count').textContent = 'Could not load the restaurants. Reload the page to try again.'
+  $('count').textContent = 'Could not load the places. Reload the page to try again.'
 }

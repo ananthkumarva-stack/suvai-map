@@ -1,10 +1,13 @@
 # Suvai Map
 
-Restaurants from a YouTube playlist of food reviews, on a map. Add a video to the playlist, check the
-details on the review desk, and it appears on the map.
+A map of small, homely, clean and low-cost eateries in Tamil Nadu (home kitchens, messes, idli shops,
+roadside stalls) where people can get their everyday breakfast, lunch and dinner without cooking at home.
+Places come from a YouTube playlist of food reviews, or are added by hand on the review desk.
 
-- **Map** (`/`): search and filter by city, cuisine, veg or non-veg, and reviewer. Each dish links to its moment in the video.
-- **Review desk** (`/desk`): set the playlist, review new videos, place pins. Nothing goes public without approval.
+- **Map** (`/`): search and filter by city, meal, type of place, price of a meal, monthly plan, veg or non-veg, and reviewer.
+- **Review desk** (`/desk`): set the playlist, review new videos, add places by hand, place pins. Nothing goes public without approval.
+- **Auto-fill**: with a Gemini key, each video is watched and the form is drafted, with a warning on commercial restaurants.
+  Without one, the town, phone, address, hours, meals and type are guessed from the title and description.
 
 ## Install on the home server
 

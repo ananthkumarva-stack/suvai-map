@@ -1,5 +1,7 @@
 # Working on Suvai Map
 
+- Purpose: small, homely, hygienic, low-cost, non-commercial eateries for everyday meals. Not restaurants in general.
+
 - Plain Node with no framework or build step. Keep it that way unless the person asks.
 - Run `npm test` before every commit. A push to `main` that passes is installed on the home server within minutes.
 - Never commit `.env` or anything in `data/`.

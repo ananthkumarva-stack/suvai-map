@@ -8,6 +8,7 @@ import { playlistId, videoId, readPlaylist, readVideo, videosById } from './yout
 import { analyse } from './analyse.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
+import { guess } from './guess.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff' }
@@ -113,7 +114,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, d
       ...p,
       reviews: p.reviews.filter((r) => data.videos[r.videoId] && !data.videos[r.videoId].gone)
         .map((r) => ({ verdict: r.verdict, dishes: r.dishes, video: card(data.videos[r.videoId]) })),
-    })).filter((p) => p.reviews.length)
+    })).filter((p) => p.reviews.length || p.manual)
     return real.length ? real : SAMPLE
   }
 
@@ -135,17 +136,19 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, d
 
   // ---- review desk ----
   const video = (id) => (Object.hasOwn(data.videos, id) ? data.videos[id] : null) || fail(404, 'No such video')
-  const place = (id) => (Object.hasOwn(data.places, id) ? data.places[id] : null) || fail(404, 'No such restaurant')
+  const place = (id) => (Object.hasOwn(data.places, id) ? data.places[id] : null) || fail(404, 'No such place')
   const fail = (s, m) => { throw new Oops(s, m) }
   function checkedPlace(body) {
     const p = cleanPlace(body)
-    if (!p.name) fail(400, 'Give the restaurant a name')
+    if (!p.name) fail(400, 'Give the place a name')
     if (p.lat === null) fail(400, 'Put the pin on the map first')
     return p
   }
   const deskState = () => ({
     playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini),
-    videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || '')),
+    // Without a Gemini draft, start the form from what the title and description say.
+    videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
+      .map((v) => (v.drafts?.length || v.status !== 'new' ? v : { ...v, hint: guess(v) })),
     places: Object.values(data.places),
   })
 
@@ -187,6 +190,13 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, d
       }
       if (Number.isInteger(b.draftIndex)) v.drafts?.splice(b.draftIndex, 1)
       v.status = b.more || (Number.isInteger(b.draftIndex) && v.drafts?.length) ? 'new' : 'done'
+      await store.save()
+      return p
+    },
+    // Most home kitchens are not on YouTube: these are added from a visit or a trusted tip.
+    'POST places': async (b) => {
+      const p = { id: randomUUID(), ...checkedPlace(b), manual: true, reviews: [] }
+      data.places[p.id] = p
       await store.save()
       return p
     },

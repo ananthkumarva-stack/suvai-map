@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createApp } from '../src/server.js'
 import { playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
+import { guess } from '../src/guess.js'
 
 const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
 const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
@@ -42,7 +43,17 @@ test('cleans what is typed or drafted', () => {
   assert.equal(cleanPlace({ name: 'x', website: 'javascript:alert(1)' }).website, '')
   assert.equal(cleanPlace({ lat: '', lng: '' }).lat, null)
   assert.equal(cleanPlace({ lat: 99, lng: 10 }).lat, null)
+  const home = cleanPlace({ kind: 'home', meals: ['dinner', 'lunch', 'brunch', 'lunch'], mealPrice: '70', monthly: 'yes', hygiene: ['safe-water', 'x'] })
+  assert.deepEqual([home.kind, home.meals, home.mealPrice, home.monthly, home.parcel, home.hygiene], ['home', ['lunch', 'dinner'], 70, true, false, ['safe-water']])
+  assert.equal(cleanPlace({ kind: 'hotel', mealPrice: -5 }).kind, 'other'); assert.equal(cleanPlace({ mealPrice: -5 }).mealPrice, null)
   assert.deepEqual(cleanReview({ dishes: [{ name: 'Dosa', price: '', time: '2:05' }, { name: ' ' }] }).dishes, [{ name: 'Dosa', price: null, at: 125, note: '' }])
+})
+
+test('guesses a first draft from the title and description', () => {
+  const g = guess({ title: 'கும்பகோணத்தில் கடப்பாவில் கரையும் இட்லி!', description: 'Shop name: Sri Murugan Idli Kadai\nAddress: 12, Big Street, Kumbakonam\nTimings - 6 am to 10 am\nCall 98765 43210\nhttps://maps.app.goo.gl/abc123' })
+  assert.deepEqual([g.name, g.address, g.city, g.hours, g.phone, g.kind, g.meals, g.mapLink],
+    ['Sri Murugan Idli Kadai', '12, Big Street, Kumbakonam', 'Kumbakonam', '6 am to 10 am', '98765 43210', 'tiffin', ['breakfast'], 'https://maps.app.goo.gl/abc123'])
+  assert.equal(guess({ title: 'Nothing here', description: '' }).name, '')
 })
 
 test('playlist to map, and back', async () => {
@@ -67,6 +78,18 @@ test('playlist to map, and back', async () => {
     assert.equal(again.store.data.videos[A].status, 'done')
     await t.call('DELETE', `/api/desk/places/${p.id}`, {})
     assert.equal((await t.call('GET', '/api/desk/state')).body.videos.every((v) => v.status === 'new'), true)
+  } finally { t.stop() }
+})
+
+test('a place added by hand goes on the map without a video', async () => {
+  const t = await start({ fetch: async () => reply('') })
+  try {
+    assert.equal((await t.call('POST', '/api/desk/places', { name: 'Amma kitchen', lat: 11, lng: 77 })).status, 401)
+    await t.login()
+    assert.equal((await t.call('POST', '/api/desk/places', { name: 'No pin' })).status, 400)
+    await t.call('POST', '/api/desk/places', { name: 'Amma kitchen', city: 'Erode', lat: 11.3, lng: 77.7, kind: 'home', meals: ['lunch'], mealPrice: 60, monthly: true })
+    const { places } = (await t.call('GET', '/api/places')).body
+    assert.deepEqual(places.map((p) => [p.name, p.kind, p.meals, p.mealPrice, p.monthly, p.sample]), [['Amma kitchen', 'home', ['lunch'], 60, true, undefined]])
   } finally { t.stop() }
 })
 

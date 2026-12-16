@@ -22,3 +22,7 @@ export function tiles(map) {
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map)
   return map
 }
+export const KIND = { home: 'Home kitchen', mess: 'Mess', tiffin: 'Idli and tiffin shop', stall: 'Roadside stall', canteen: 'Canteen', other: 'Other small eatery' }
+export const MEAL = { breakfast: 'Breakfast', lunch: 'Lunch', dinner: 'Dinner' }
+export const HYGIENE = { 'clean-kitchen': 'Clean cooking area', 'covered-food': 'Food kept covered', 'safe-water': 'Filtered or boiled water', 'fresh-daily': 'Cooked fresh each day', 'clean-serving': 'Clean plates or leaf' }
+export const rupees = (n) => (n != null ? `₹${n.toLocaleString('en-IN')}` : '')
