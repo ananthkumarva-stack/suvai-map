@@ -22,7 +22,9 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, d
   const { data } = store
   const secret = randomBytes(32) // signing in again after a restart is fine
   const ytKey = env.YOUTUBE_API_KEY || ''
-  const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL || 'gemini-3.7-flash' } : null
+  // gemini-3.7-flash was a wrong default in the first .env.example: there is no such model.
+  const model = [undefined, '', 'gemini-3.7-flash'].includes(env.GEMINI_MODEL) ? 'gemini-3.8-flash' : env.GEMINI_MODEL
+  const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model } : null
   const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 10)
   if (env.PLAYLIST_URL && !data.playlistUrl) data.playlistUrl = env.PLAYLIST_URL
 
