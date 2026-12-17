@@ -30,8 +30,13 @@ input, select, textarea { width: 100%; border: 1px solid #9fb0a6; border-radius:
 /* ---- map page ---- */
 .app { display: grid; grid-template-columns: minmax(340px, 420px) 1fr; height: 100dvh }
 .side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line) }
-.top { background: var(--leaf); color: #fff; padding: 18px 20px 16px }
-.top h1 { font-size: 30px; font-weight: 700 }
+.top { background: var(--leaf); color: #fff; padding: 1px 20px 16px; margin-top: -1px }
+.brand h1 { font-size: 30px; font-weight: 700 }
+.brand { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--leaf); padding: 14px 20px 4px }
+.brand a { color: #fff; text-decoration: none }
+.brand h1 a { display: flex; align-items: center; gap: 10px }
+.brand .home { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; font-weight: 600 }
+.brand a:hover { text-decoration: underline }
 .top p { color: #d3e6da; margin-top: 2px }
 .filters { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
 .filters .wide { grid-column: 1 / -1 }
@@ -86,6 +91,8 @@ input, select, textarea { width: 100%; border: 1px solid #9fb0a6; border-radius:
 @media (max-width: 800px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: auto; min-height: 100dvh }
   .side { display: contents }
+  .brand { position: sticky; top: 0; z-index: 2; padding: 6px 20px }
+  .detail { scroll-margin-top: 56px }
   .top { order: 0 } .sample { order: 1 }
   #map { order: 2; height: 42dvh }
   .scroll { order: 3; overflow: visible }
