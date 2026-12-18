@@ -59,7 +59,8 @@ test('guesses a first draft from the title and description', () => {
 
 test('reads Google Maps links, short ones too, and nothing else', async () => {
   const full = 'https://www.google.com/maps/place/Santhi+Tiffin+Center/@10.95,79.37,17z/data=!3m1!4b1!4m6!3m5!1sX!8m2!3d10.9601!4d79.3845'
-  assert.deepEqual(readMapsLink(full), { lat: 10.9601, lng: 79.3845, name: 'Santhi Tiffin Center' })
+  assert.deepEqual(readMapsLink(full), { lat: 10.9601, lng: 79.3845, name: 'Santhi Tiffin Center', text: 'Santhi Tiffin Center' })
+  assert.deepEqual(readMapsLink('https://maps.google.com/?q=Santhi+Tiffin+Center,+Kumbakonam&ftid=0x1:0x2'), { lat: null, lng: null, name: '', text: 'Santhi Tiffin Center, Kumbakonam' })
   assert.ok(isMapsLink('https://maps.app.goo.gl/abc') && isMapsLink('https://maps.google.co.in/?q=1,2'))
   for (const u of ['https://evil.test/maps', 'https://google.com.evil.test/maps/x', 'javascript:alert(1)', 'https://www.google.com/search?q=x']) assert.equal(isMapsLink(u), false)
   const seen = []
@@ -189,6 +190,23 @@ test('address search keeps to the PIN code area', async () => {
     assert.deepEqual(r.body, [{ label: 'Near Gandhi Road: Gandhi Road, West Tambaram, Tamil Nadu, 600045, India', lat: 12.93, lng: 80.11, near: true }])
     assert.deepEqual(asked.slice(1), ['Gandhi Road, Kailasapuram', 'Gandhi Road, West Tambaram'])
   } finally { t.stop() }
+})
+
+test('Google Maps is offered only when its key is set', async () => {
+  const off = await start()
+  try {
+    assert.deepEqual((await off.call('GET', '/api/config')).body, {})
+    assert.ok(!(await fetch(off.base + '/')).headers.get('content-security-policy').includes('googleapis'))
+  } finally { off.stop() }
+  const on = await start({ env: { GOOGLE_MAPS_API_KEY: 'browser-key' } })
+  try {
+    assert.equal((await on.call('GET', '/api/config')).body.googleMapsKey, 'browser-key')
+    assert.ok((await fetch(on.base + '/')).headers.get('content-security-policy').includes('https://*.googleapis.com'))
+    await on.login()
+    const p = (await on.call('POST', '/api/desk/places', { name: 'X', lat: 1, lng: 1, googlePlaceId: 'ChIJN1t_tDeuEmsRUsoyG83frY4' })).body
+    assert.equal(p.googlePlaceId, 'ChIJN1t_tDeuEmsRUsoyG83frY4')
+    assert.equal(cleanPlace({ googlePlaceId: '<script>' }).googlePlaceId, '')
+  } finally { on.stop() }
 })
 
 test('safe by default', async () => {

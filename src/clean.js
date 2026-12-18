@@ -41,6 +41,7 @@ export function cleanPlace(p = {}) {
     meals: MEALS.filter((m) => pick(p.meals, MEALS).includes(m)),
     mealPrice: num(p.mealPrice) !== null && num(p.mealPrice) >= 0 ? num(p.mealPrice) : null,
     monthly: yes(p.monthly), parcel: yes(p.parcel),
+    googlePlaceId: /^[\w-]{10,300}$/.test(p.googlePlaceId || '') ? p.googlePlaceId : '',
     mapsUrl: isMapsLink(p.mapsUrl) ? link(p.mapsUrl) : '',
     hygiene: HYGIENE.filter((x) => pick(p.hygiene, HYGIENE).includes(x)), notes: text(p.notes, 400),
     lat: onMap ? lat : null, lng: onMap ? lng : null,

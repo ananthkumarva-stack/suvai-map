@@ -14,6 +14,9 @@ import { resolveMapsLink } from './gmaps.js'
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff' }
 const CSP = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org https://i.ytimg.com; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+// What Google asks a site to allow for Maps JavaScript: developers.google.com/maps/documentation/javascript/content-security-policy
+const G = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com https://*.googleusercontent.com'
+const CSP_GOOGLE = `default-src 'self'; script-src 'self' ${G} 'unsafe-eval' blob:; img-src 'self' data: blob: https://i.ytimg.com https://tile.openstreetmap.org ${G}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' ${G} data: blob:; worker-src blob:; frame-src https://www.youtube-nocookie.com https://*.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
 
 class Oops extends Error { constructor(status, message) { super(message); this.status = status } }
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
@@ -272,7 +275,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
 
   const server = http.createServer(async (req, res) => {
     const json = (status, obj, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }); res.end(JSON.stringify(obj)) }
-    res.setHeader('content-security-policy', CSP)
+    res.setHeader('content-security-policy', env.GOOGLE_MAPS_API_KEY ? CSP_GOOGLE : CSP)
     res.setHeader('x-content-type-options', 'nosniff')
     // YouTube's player and OpenStreetMap both need to see which site is asking.
     res.setHeader('referrer-policy', 'strict-origin-when-cross-origin')
@@ -281,6 +284,8 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       const p = url.pathname
       if (p === '/healthz') return json(200, { ok: true, version: env.APP_VERSION || 'dev' })
       if (p === '/api/places' && req.method === 'GET') return json(200, { places: publicPlaces() })
+      // A Maps JavaScript key is public by design: it is locked to this site's address in Google Cloud.
+      if (p === '/api/config' && req.method === 'GET') return json(200, env.GOOGLE_MAPS_API_KEY ? { googleMapsKey: env.GOOGLE_MAPS_API_KEY, googleMapId: env.GOOGLE_MAP_ID || '' } : {})
       if (p === '/api/desk/login' && req.method === 'POST') return json(200, {}, { 'set-cookie': login((await body(req)).password) })
       if (p.startsWith('/api/desk/')) {
         if (!signedIn(req)) throw new Oops(401, 'Sign in first')

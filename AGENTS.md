@@ -8,5 +8,7 @@
 - Nothing from YouTube or Gemini goes public without approval on the review desk.
 - Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand.
   A pasted Google Maps link is kept as a link only; its location just moves the desk's map view.
+  Google place IDs may be stored. Google results (Places search) only move the view; the person clicks to place the pin.
+- Maps go through `public/mapkit.js` (Google when GOOGLE_MAPS_API_KEY is set, else Leaflet). Don't call `L.` or `google.` elsewhere.
 - `public/*.js`: build elements with `h()`. Never put outside text into `innerHTML`.
 - Change `deploy/update.sh` and `deploy/update.ps1` together.

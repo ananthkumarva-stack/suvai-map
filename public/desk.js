@@ -1,4 +1,5 @@
-import { h, clock, day, tiles, DIET, KIND, MEAL, HYGIENE } from './common.js'
+import { h, clock, day, DIET, KIND, MEAL, HYGIENE } from './common.js'
+import { makeMap, searchBusinesses } from './mapkit.js'
 
 const root = document.getElementById('desk'), toast = document.getElementById('toast')
 let state, tab = 'new', hushAt
@@ -68,6 +69,8 @@ function placeRow(p) {
 function edit(v, p, draftIndex = 0) {
   const d = p || v?.drafts?.[draftIndex] || v?.hint || {}
   let pos = d.lat != null ? [d.lat, d.lng] : null, pin
+  const placeIdBox = h('input', { type: 'hidden', name: 'googlePlaceId', value: d.googlePlaceId || '' })
+  let ready // the map, made once the form is on the page
   const dishes = h('div')
   const addDish = (x = {}) => {
     const row = h('div', { class: 'dish' }, h('input', { placeholder: 'Dish', value: x.name || '', 'aria-label': 'Dish' }), h('input', { placeholder: 'Price ₹', type: 'number', min: 0, step: 'any', value: x.price ?? '', 'aria-label': 'Price in rupees' }),
@@ -76,23 +79,35 @@ function edit(v, p, draftIndex = 0) {
   }
   if (v) { (d.dishes || []).forEach(addDish); if (!d.dishes?.length) addDish() }
   const hits = h('ul', { class: 'hits' }), pick = h('div', { id: 'pick' })
+  // On Google Maps, the shop's own icon is clickable: that places the pin and remembers which listing it is.
   const query = h('input', { value: [d.name, d.address || d.area, d.city].filter(Boolean).join(', '), 'aria-label': 'Search for the place' })
   const gmap = h('input', { name: 'mapsUrl', type: 'url', value: d.mapsUrl || '', placeholder: 'https://maps.app.goo.gl/…', 'aria-label': 'Google Maps link' })
   const fromLink = act(async () => {
     if (!gmap.value.trim()) throw new Error('Paste the link from Share on the Google Maps page first')
     const r = await call('GET', 'mapslink?url=' + encodeURIComponent(gmap.value.trim()))
+    if (r.lat == null && r.text) { query.value = r.text; say('That link has a name and address but no exact spot. Searching for it'); return find({ preventDefault() {}, currentTarget: query }) }
     if (r.lat == null) throw new Error('That link has no exact location. Open it, then copy the link from the address bar, or click the map')
     // Only moves the view there: Google's location is not copied. The pin is the one the person clicks.
-    map.setView([r.lat, r.lng], 18); hits.replaceChildren(); say('The map now shows that spot. Click the exact door to place the pin')
+    ;(await ready).setView([r.lat, r.lng], 19); hits.replaceChildren(); say('The map now shows that spot. Click the shop to place the pin')
   })
   const existing = h('select', { name: 'placeId', onchange: () => { fresh.hidden = Boolean(existing.value); fresh.querySelectorAll('[required]').forEach((x) => { x.disabled = fresh.hidden }) } }, h('option', { value: '' }, 'New place'), state.places.map((x) => h('option', { value: x.id }, `${x.name}, ${x.city}`)))
-  const put = (lat, lng, zoom) => {
+  const put = async (lat, lng, zoom) => {
+    const map = await ready
     pos = [lat, lng]
-    if (pin) pin.setLatLng(pos)
-    else pin = L.marker(pos, { draggable: true, icon: L.divIcon({ className: 'pin on', iconSize: [24, 24], html: '<span class="mark veg"></span>' }) }).on('dragend', () => { const q = pin.getLatLng(); pos = [q.lat, q.lng] }).addTo(map)
+    if (pin) pin.move(pos)
+    else pin = map.pin(pos, { el: h('div', { class: 'pin on' }, h('span', { class: 'mark veg' })), title: 'This place', draggable: true, onDragEnd: (a, b) => { pos = [a, b] } })
     if (zoom) map.setView(pos, zoom)
   }
   const find = act(async () => {
+    const map = await ready
+    const shops = await searchBusinesses(map, query.value).catch((e) => { say('Google search failed: ' + e.message); return [] })
+    if (shops?.length) {
+      hits.replaceChildren(...shops.map((x) => h('li', {}, h('button', { type: 'button', onclick: act(async () => {
+        map.setView(await x.locate(), 19); placeIdBox.value = x.placeId; hits.replaceChildren()
+        say('Now click the shop on the map to place the pin'); pick.scrollIntoView({ block: 'center' })
+      }) }, x.label))))
+      return
+    }
     const list = await call('GET', 'geocode?q=' + encodeURIComponent(query.value))
     hits.replaceChildren(...(list.length ? list.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => { put(x.lat, x.lng, 17); hits.replaceChildren() } }, x.label))) : [h('li', { class: 'note' }, 'Not found. Try only the street or area, then click the exact spot on the map.')]))
   })
@@ -110,10 +125,10 @@ function edit(v, p, draftIndex = 0) {
     h('label', {}, 'Food', h('select', { name: 'diet' }, Object.entries(DIET).map(([k, t]) => h('option', { value: k, selected: (d.diet || 'unknown') === k }, t)))), field('Hours', 'hours', d.hours), field('Phone', 'phone', d.phone), field('Website', 'website', d.website, { wide: true, type: 'url' }),
     h('div', { class: 'wide' }, h('label', {}, 'Cleanliness you checked yourself or saw clearly'), h('div', { class: 'checks' }, Object.entries(HYGIENE).map(([k, t]) => box('hygiene', k, t, d.hygiene?.includes(k))))),
     h('label', { class: 'wide' }, 'Notes for visitors', h('textarea', { name: 'notes', rows: 2, maxLength: 400, value: d.notes || '', placeholder: 'e.g. Order dinner by 5 pm. Closed on Sundays.' }))),
-  h('h2', {}, 'Location'),
+  h('h2', {}, 'Location'), placeIdBox,
   h('div', { class: 'row' }, h('label', {}, 'Google Maps link (best: from Share on the business page)', gmap), h('button', { type: 'button', class: 'btn plain', onclick: fromLink }, 'Show on map')),
-  h('p', { class: 'note' }, 'Or search the address. If the street is not found, nearby places are shown instead.'),
-  h('div', { class: 'row' }, h('label', {}, 'Search, then check the pin', query), h('button', { type: 'button', class: 'btn plain', onclick: find }, 'Search')), hits, pick, h('p', { class: 'note' }, 'Click the map or drag the pin to the exact door.'))
+  h('p', { class: 'note' }, 'Or search by shop name or address. If the street is not found, nearby places are shown instead.'),
+  h('div', { class: 'row' }, h('label', {}, 'Search, then check the pin', query), h('button', { type: 'button', class: 'btn plain', onclick: find }, 'Search')), hits, pick, h('p', { class: 'note' }, 'Click the shop or its door on the map. You can drag the pin to adjust it.'))
 
   const more = h('input', { type: 'checkbox', style: 'width:20px;min-height:20px;margin:0 8px 0 0;vertical-align:middle' })
   const save = act(async (e) => {
@@ -138,8 +153,8 @@ function edit(v, p, draftIndex = 0) {
         v && [h('h2', {}, 'The review'), h('label', {}, 'Verdict in your own words', h('textarea', { name: 'verdict', rows: 2, maxLength: 400, value: d.verdict || '' })), h('h2', {}, 'Dishes'), dishes, h('button', { type: 'button', class: 'btn plain', onclick: () => addDish() }, 'Add dish'),
           h('p', { style: 'margin-top:16px' }, h('label', { style: 'color:inherit' }, more, 'This video has another place to add'))],
         h('div', { class: 'acts' }, h('button', { class: 'btn' }, p ? 'Save' : 'Put on the map'), h('button', { type: 'button', class: 'btn plain', onclick: home }, 'Cancel')))))
-  const map = tiles(L.map(pick).setView(pos || [10.8, 78.6], pos ? 17 : 7))
-  map.on('click', (e) => put(e.latlng.lat, e.latlng.lng))
+  ready = makeMap(pick, { center: pos || [10.8, 78.6], zoom: pos ? 17 : 7, businesses: true })
+  ready.then((map) => map.onClick((a, b, placeId) => { put(a, b); if (placeId) placeIdBox.value = placeId }))
   if (pos) put(...pos)
   // Suggest pins straight away from the name, area and town that were found.
   else if (gmap.value) fromLink({ preventDefault() {}, currentTarget: gmap }).then(() => pick.scrollIntoView({ block: 'center' }))

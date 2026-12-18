@@ -8,6 +8,7 @@ Places come from a YouTube playlist of food reviews, or are added by hand on the
 - **Review desk** (`/desk`): set the playlist, review new videos, add places by hand, place pins. Nothing goes public without approval.
 - **Auto-fill**: with a Gemini key, each video is watched and the form is drafted, with a warning on commercial restaurants.
   Without one, the town, phone, address, hours, meals and type are guessed from the title and description.
+- **Maps**: Google Maps with a `GOOGLE_MAPS_API_KEY` (shop-name search and clickable shops on the desk), OpenStreetMap without.
 
 ## Install on the home server
 

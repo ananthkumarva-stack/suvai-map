@@ -62,7 +62,8 @@ input, select, textarea { width: 100%; border: 1px solid #9fb0a6; border-radius:
 .list span.sub { grid-column: 2; color: var(--mute); font-size: 15px }
 .empty { padding: 24px 20px; color: var(--mute) }
 #map { height: 100%; background: #dfe8e2; z-index: 0 }
-.pin { background: none; border: 0 }
+.pin, .pin-wrap { background: none; border: 0 }
+.gm .pin { transform: translateY(50%) } /* Google anchors pins at the bottom; ours are centred squares */
 .pin .mark { width: 24px; height: 24px; border-width: 3px; border-radius: 5px; box-shadow: 0 1px 4px rgb(0 0 0 / .45) }
 .pin .mark::after { inset: 3px }
 .pin.on .mark { transform: scale(1.4); box-shadow: 0 0 0 4px var(--turmeric), 0 2px 8px rgb(0 0 0 / .5) }

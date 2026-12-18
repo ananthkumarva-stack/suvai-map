@@ -25,7 +25,11 @@ export function readMapsLink(input) {
     if (m && ok(Number(m[1]), Number(m[2]))) { lat = Number(m[1]); lng = Number(m[2]); break }
   }
   const name = s.match(/\/maps\/place\/([^/@?]+)/)?.[1]?.replace(/\+/g, ' ').trim() || ''
-  return { lat, lng, name }
+  // Links shared from the phone app often carry only the name and address: "?q=Santhi+Tiffin,+Kumbakonam".
+  let text = ''
+  try { text = new URL(String(input)).searchParams.get('q') || new URL(String(input)).searchParams.get('query') || '' } catch {}
+  if (/^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/.test(text.trim())) text = ''
+  return { lat, lng, name, text: (text || name).replace(/\+/g, ' ').trim().slice(0, 200) }
 }
 
 // Short links (maps.app.goo.gl) only show the location after their redirects are followed.

@@ -1,12 +1,12 @@
-import { h, clock, mark, day, tiles, DIET, KIND, MEAL, HYGIENE, rupees } from './common.js'
+import { h, clock, mark, day, DIET, KIND, MEAL, HYGIENE, rupees } from './common.js'
+import { makeMap } from './mapkit.js'
 
 const $ = (id) => document.getElementById(id)
 const form = $('filters')
-const map = tiles(L.map('map', { zoomControl: false }).setView([10.8, 78.6], 7))
-L.control.zoom({ position: 'topright' }).addTo(map)
+const map = await makeMap($('map'), { center: [10.8, 78.6], zoom: 7 })
 let places = [], pins = new Map(), open = null, listScroll = 0
 
-const icon = (p, on) => L.divIcon({ className: 'pin' + (on ? ' on' : ''), iconSize: [24, 24], html: `<span class="mark ${p.diet}"></span>` })
+const icon = (p, on) => h('div', { class: 'pin' + (on ? ' on' : '') }, mark(p.diet))
 const words = (p) => [p.name, p.area, p.city, p.cuisine, KIND[p.kind], p.notes, ...p.reviews.flatMap((r) => r.dishes.map((d) => d.name))].join(' ').toLowerCase()
 
 function matches(p, f) {
@@ -22,7 +22,7 @@ function draw(fit) {
   const shown = places.filter((p) => matches(p, Object.fromEntries(new FormData(form))))
   pins.forEach((m) => m.remove()); pins.clear()
   for (const p of shown) {
-    pins.set(p.id, L.marker([p.lat, p.lng], { icon: icon(p, p.id === open), title: p.name, alt: p.name, riseOnHover: true }).on('click', () => show(p.id)).addTo(map))
+    pins.set(p.id, map.pin([p.lat, p.lng], { el: icon(p, p.id === open), title: p.name, onClick: () => show(p.id) }))
   }
   $('count').textContent = shown.length === 1 ? '1 place' : `${shown.length} places`
   $('list').replaceChildren(...shown.map((p) => h('li', {}, h('button', { onclick: () => show(p.id) },
@@ -30,7 +30,7 @@ function draw(fit) {
     h('span', { class: 'sub' }, [[p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', '), KIND[p.kind]].filter(Boolean).join(' · ')),
     h('span', { class: 'sub' }, [meals(p), p.mealPrice != null && `meal ${rupees(p.mealPrice)}`, p.monthly && 'monthly plan'].filter(Boolean).join(' · '))))))
   if (!shown.length) $('list').replaceChildren(h('li', { class: 'empty' }, 'Nothing matches. ', h('button', { class: 'btn plain', style: 'width:auto;display:inline-block;margin-top:8px', onclick: () => { form.reset(); draw(true) } }, 'Clear filters')))
-  if (fit && shown.length) map.fitBounds(L.latLngBounds(shown.map((p) => [p.lat, p.lng])).pad(0.15), { maxZoom: 14 })
+  if (fit && shown.length) map.fit(shown.map((p) => [p.lat, p.lng]), 14)
 }
 
 const meals = (p) => (p.meals || []).map((m) => MEAL[m]).join(', ')
@@ -73,7 +73,7 @@ function show(id, push = true) {
     h('p', { class: 'where' }, p.address || [p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', ')),
     h('div', { class: 'acts' },
       h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}` }, 'Directions'),
-      !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.name, p.area, p.city].filter(Boolean).join(', '))}` }, p.mapsUrl ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
+      !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&${new URLSearchParams({ query: [p.name, p.area, p.city].filter(Boolean).join(', '), ...(p.googlePlaceId && { query_place_id: p.googlePlaceId }) })}` }, p.mapsUrl || p.googlePlaceId ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
     h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
       fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),
       fact('Cuisine', p.cuisine), fact('Food', DIET[p.diet]), fact('Hours', p.hours),
