@@ -170,7 +170,24 @@ test('address search falls back to landmarks and the town', async () => {
     await t.login()
     const r = await t.call('GET', '/api/desk/geocode?q=' + encodeURIComponent("Santhi Tiffin Center, Opposite St. Martin's Hospital, Kumbakonam"))
     assert.deepEqual(r.body, [{ label: "Near St. Martin's Hospital: Hospital", lat: 10.96, lng: 79.38, near: true }])
-    assert.equal(asked.length, 3)
+    assert.equal(asked.length, 4)
+  } finally { t.stop() }
+})
+
+test('address search keeps to the PIN code area', async () => {
+  const asked = []
+  const fetch = async (u) => {
+    const q = new URL(u).searchParams.get('q'); asked.push(q)
+    if (q === 'Gandhi Road, Chennai') return reply([{ display_name: 'Gandhi Road, Adyar, Chennai, 600042, India', lat: '13.0', lon: '80.2' }])
+    if (q === 'Gandhi Road, West Tambaram') return reply([{ display_name: 'Gandhi Road, Anna Nagar, Chennai, 600106, India', lat: '13.1', lon: '80.2' }, { display_name: 'Gandhi Road, West Tambaram, Tamil Nadu, 600045, India', lat: '12.93', lon: '80.11' }])
+    return reply([])
+  }
+  const t = await start({ fetch })
+  try {
+    await t.login()
+    const r = await t.call('GET', '/api/desk/geocode?q=' + encodeURIComponent('Gandhi Road, Kailasapuram, West Tambaram, Chennai 600045, Tamil Nadu'))
+    assert.deepEqual(r.body, [{ label: 'Near Gandhi Road: Gandhi Road, West Tambaram, Tamil Nadu, 600045, India', lat: 12.93, lng: 80.11, near: true }])
+    assert.deepEqual(asked.slice(1), ['Gandhi Road, Kailasapuram', 'Gandhi Road, West Tambaram'])
   } finally { t.stop() }
 })
 

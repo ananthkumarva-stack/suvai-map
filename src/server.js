@@ -103,18 +103,27 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const geoCache = new Map()
   let geoNext = 0
   // Indian street addresses are often missing from OpenStreetMap, so drop the most exact parts until something is found.
+  // A PIN code keeps the search in the right area: "Gandhi Road" alone is in every town.
   async function geocode(q) {
     q = q.trim().slice(0, 200)
     if (q.length < 3) throw new Oops(400, 'Type at least three letters')
-    // "Opposite St. Martin's Hospital" is found as "St. Martin's Hospital".
-    const parts = q.split(',').map((x) => x.trim().replace(/^(?:opp(?:osite)?\.?|near|behind|beside|next to|nr\.?)\s+/i, '').trim()).filter(Boolean)
-    const town = parts.at(-1)
-    const tries = [q, ...parts.slice(0, -1).map((x) => `${x}, ${town}`), ...(parts.length > 1 ? [town] : [])]
+    const PIN = /\b(\d{3})\s?(\d{3})\b/
+    const pin = q.match(PIN)?.slice(1).join('') || ''
+    // "Opposite St. Martin's Hospital" is found as "St. Martin's Hospital". The PIN code and the state only get in the way.
+    const parts = q.split(',').map((x) => x.replace(PIN, '').trim().replace(/^(?:opp(?:osite)?\.?|near|behind|beside|next to|nr\.?)\s+/i, '').trim())
+      .filter((x) => x && !/^(?:india|tamil ?nadu|tn)$/i.test(x))
+    // Most exact first: each part with each wider area after it ("Gandhi Road, West Tambaram"), then the town, then the PIN code.
+    const tries = [q]
+    for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) tries.push(`${parts[i]}, ${parts[j]}`)
+    if (parts.length > 1) tries.push(parts.at(-1))
+    if (pin) tries.push(pin)
+    const elsewhere = (label) => pin && (label.match(/\b\d{6}\b/g) || []).some((x) => x !== pin)
     const seen = new Set()
     for (const [i, t] of tries.entries()) {
-      if (seen.has(t) || seen.size >= 6) continue
+      if (seen.has(t)) continue
+      if (seen.size >= 8 && t !== pin) continue
       seen.add(t)
-      const out = await geocodeOnce(t)
+      const out = (await geocodeOnce(t)).filter((x) => !elsewhere(x.label))
       if (out.length) return i ? out.map((x) => ({ ...x, near: true, label: `Near ${t.split(',')[0]}: ${x.label}` })) : out
     }
     return []
