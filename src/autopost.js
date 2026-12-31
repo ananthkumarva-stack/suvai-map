@@ -16,10 +16,10 @@ export function holdReason(d) {
   return ''
 }
 
-const plain = (s) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\b(?:the|sri|shri|sree)\b/g, '').replace(/\bcentre\b/g, 'center').replace(/\s+/g, '')
+export const plain = (s) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\b(?:the|sri|shri|sree)\b/g, '').replace(/\bcentre\b/g, 'center').replace(/\s+/g, '')
 const digits = (s) => s.replace(/\D/g, '').slice(-10)
 const pairs = (s) => new Set(Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2)))
-function alike(a, b) {
+export function alike(a, b) {
   const x = pairs(a), y = pairs(b)
   return x.size + y.size ? (2 * [...x].filter((p) => y.has(p)).length) / (x.size + y.size) : 0
 }

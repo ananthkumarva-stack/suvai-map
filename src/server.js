@@ -12,6 +12,7 @@ import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
 import { linkInDescription, resolveMapsLink } from './gmaps.js'
 import { makeLocator } from './locate.js'
+import { makeGoogle } from './google.js'
 import { holdReason, sameEatery } from './autopost.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -34,7 +35,9 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   // gemini-3.7-flash was a wrong default in the first .env.example: there is no such model.
   const model = [undefined, '', 'gemini-3.7-flash'].includes(env.GEMINI_MODEL) ? 'gemini-3.8-flash' : env.GEMINI_MODEL
   const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model } : null
-  const { geocode, locate } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
+  const { geocode, locate, town } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
+  // Google's terms allow its locations on a Google map only, so the browser key is needed too.
+  const google = env.GOOGLE_PLACES_SERVER_KEY && env.GOOGLE_MAPS_API_KEY ? makeGoogle({ fetch, key: env.GOOGLE_PLACES_SERVER_KEY, town }) : null
   const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 10)
   if (env.PLAYLIST_URL && !data.playlistUrl) data.playlistUrl = env.PLAYLIST_URL
 
@@ -130,14 +133,51 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     if (again) { again = false; await draftWaiting() }
   }
 
+  // Google when it can, else OpenStreetMap. A Google error is shown on the desk and does not stop posting.
+  let googleError = ''
+  async function onGoogle(fn) {
+    try { const r = await fn(); googleError = ''; return r } catch (e) { googleError = e.message; log('Google lookup failed:', e.message); return undefined }
+  }
+  async function whereIs(d) {
+    const g = google && await onGoogle(() => google.find(d))
+    if (g?.lat != null || g?.hold) return { ...g, asked: true }
+    return { ...await locate(d), asked: Boolean(google) && g === null }
+  }
+
+  // Google locations may be kept for 30 days at most (Places API policies). They are asked for again after 20.
+  const age = (p) => Date.now() - Date.parse(p.googleAt)
+  const expired = (p) => Boolean(p.googleAt) && !(age(p) < 29 * 864e5)
+  const setGoogle = (p, g) => Object.assign(p, { lat: g.lat, lng: g.lng, googlePlaceId: g.googlePlaceId, googleAt: new Date().toISOString(), approx: false })
+  let upkeeping = null
+  const upkeep = () => (upkeeping ||= doUpkeep().finally(() => { upkeeping = null }))
+  async function doUpkeep() {
+    let up = Boolean(google)
+    for (const p of Object.values(data.places)) {
+      const at = p.googleAt
+      if (up && at && age(p) >= 20 * 864e5) {
+        const g = await onGoogle(async () => await google.where(p.googlePlaceId) || await google.find(p))
+        up = g !== undefined // after an error, wait for the next check
+        // Unchanged since we asked: the desk may have moved the pin or removed the place meanwhile.
+        if (g?.lat != null && p.googleAt === at && data.places[p.id] === p) setGoogle(p, g)
+      } else if (up && p.auto && p.approx && !p.askedGoogle) {
+        const g = await onGoogle(() => google.find(p))
+        up = g !== undefined
+        if (up && p.auto && p.approx) { p.askedGoogle = true; if (g?.lat != null) setGoogle(p, g) }
+      }
+      if (expired(p)) p.lat = p.lng = null
+    }
+    await store.save()
+  }
+
   async function postConfident(v) {
     const allowed = () => data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && v.draftedBy === DRAFT_VERSION
     if (!allowed() || !v.drafts?.length) return
     for (const d of [...v.drafts]) {
-      if (d.hold) continue
+      // Places that OpenStreetMap could not find get one more try once Google is set up.
+      if (d.hold && !(google && !d.askedGoogle && !holdReason(d))) continue
       let hold = holdReason(d), at = null
       if (!hold) {
-        at = await locate(d) // throws when the search is down: tried again at the next check
+        at = await whereIs(d) // throws when the search is down: tried again at the next check
         if (at.hold) hold = at.hold
       }
       // The desk may have been used while the address was looked up.
@@ -149,12 +189,13 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
           // Never replace a review that is already there for this video: a person may have edited it.
           if (!twin.same.reviews.some((r) => r.videoId === v.id)) twin.same.reviews.push({ videoId: v.id, ...cleanReview(d) })
         } else {
-          const p = { id: randomUUID(), ...cleanPlace({ ...withLink(v, d), lat: at.lat, lng: at.lng }), auto: true, approx: at.approx, reviews: [{ videoId: v.id, ...cleanReview(d) }] }
+          const p = { id: randomUUID(), ...cleanPlace({ ...withLink(v, d), lat: at.lat, lng: at.lng }), auto: true, approx: at.approx, askedGoogle: at.asked, reviews: [{ videoId: v.id, ...cleanReview(d) }] }
+          if (at.googlePlaceId) setGoogle(p, at)
           data.places[p.id] = p
           log('posted automatically:', p.name, p.city)
         }
       }
-      if (hold) d.hold = hold
+      if (hold) Object.assign(d, { hold, askedGoogle: Boolean(at?.asked) })
       else {
         v.drafts.splice(v.drafts.indexOf(d), 1)
         if (!v.drafts.length) v.status = 'done'
@@ -166,7 +207,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   // ---- what visitors see ----
   const card = (v) => ({ id: v.id, title: v.title, channel: v.channel, publishedAt: v.publishedAt })
   function publicPlaces() {
-    const real = Object.values(data.places).map((p) => ({
+    const real = Object.values(data.places).filter((p) => p.lat !== null && !expired(p)).map((p) => ({
       ...p,
       reviews: p.reviews.filter((r) => data.videos[r.videoId] && !data.videos[r.videoId].gone)
         .map((r) => ({ verdict: r.verdict, dishes: r.dishes, video: card(data.videos[r.videoId]) })),
@@ -201,7 +242,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     return p
   }
   const deskState = () => ({
-    autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini),
+    autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini), hasGoogle: Boolean(google), googleError,
     // Without a Gemini draft, start the form from what the title and description say.
     videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
       .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v : { ...v, hint: guess(v) })),
@@ -264,7 +305,14 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       await store.save()
       return p
     },
-    'PUT places/:id': async (b, id) => { Object.assign(place(id), checkedPlace(b), { auto: false, approx: false }); await store.save(); return place(id) },
+    'PUT places/:id': async (b, id) => {
+      const old = place(id), next = checkedPlace(b)
+      // A pin that a person moved is theirs, not Google's.
+      if (old.googleAt && (old.lat !== next.lat || old.lng !== next.lng)) delete old.googleAt
+      Object.assign(old, next, { auto: false, approx: false })
+      await store.save()
+      return old
+    },
     'DELETE places/:id': async (_, id) => {
       const gone = place(id)
       delete data.places[id]
@@ -332,14 +380,17 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       else res.end()
     }
   })
-  return { server, sync, store }
+  return { server, sync, store, upkeep }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const app = await createApp()
   const port = Number(process.env.PORT || 8080)
   app.server.listen(port, () => console.log(`Suvai map on http://localhost:${port}`))
-  const tick = () => playlistId(app.store.data.playlistUrl) && app.sync().then((r) => console.log('synced', r), (e) => console.log('sync failed:', e.message))
+  const tick = async () => {
+    await app.upkeep().catch((e) => console.log('upkeep failed:', e.message))
+    if (playlistId(app.store.data.playlistUrl)) await app.sync().then((r) => console.log('synced', r), (e) => console.log('sync failed:', e.message))
+  }
   tick()
   setInterval(tick, Math.max(1, Number(process.env.SYNC_HOURS) || 3) * 3600e3)
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => app.store.save().finally(() => process.exit(0)))

@@ -6,6 +6,8 @@ const form = $('filters')
 const map = await makeMap($('map'), { center: [10.8, 78.6], zoom: 7 })
 let places = [], pins = new Map(), open = null, listScroll = 0
 
+// Google's terms: a location from Google may only be shown on a Google map. On the fallback map those have no pin.
+const pinned = (p) => !p.googleAt || map.kind === 'google'
 const icon = (p, on) => h('div', { class: 'pin' + (on ? ' on' : '') }, mark(p.diet))
 const words = (p) => [p.name, p.area, p.city, p.cuisine, KIND[p.kind], p.notes, ...p.reviews.flatMap((r) => r.dishes.map((d) => d.name))].join(' ').toLowerCase()
 
@@ -22,6 +24,7 @@ function draw(fit) {
   const shown = places.filter((p) => matches(p, Object.fromEntries(new FormData(form))))
   pins.forEach((m) => m.remove()); pins.clear()
   for (const p of shown) {
+    if (!pinned(p)) continue
     pins.set(p.id, map.pin([p.lat, p.lng], { el: icon(p, p.id === open), title: p.name, onClick: () => show(p.id) }))
   }
   $('count').textContent = shown.length === 1 ? '1 place' : `${shown.length} places`
@@ -30,7 +33,8 @@ function draw(fit) {
     h('span', { class: 'sub' }, [[p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', '), KIND[p.kind]].filter(Boolean).join(' · ')),
     h('span', { class: 'sub' }, [meals(p), p.mealPrice != null && `meal ${rupees(p.mealPrice)}`, p.monthly && 'monthly plan'].filter(Boolean).join(' · '))))))
   if (!shown.length) $('list').replaceChildren(h('li', { class: 'empty' }, 'Nothing matches. ', h('button', { class: 'btn plain', style: 'width:auto;display:inline-block;margin-top:8px', onclick: () => { form.reset(); draw(true) } }, 'Clear filters')))
-  if (fit && shown.length) map.fit(shown.map((p) => [p.lat, p.lng]), 14)
+  const onMap = shown.filter(pinned)
+  if (fit && onMap.length) map.fit(onMap.map((p) => [p.lat, p.lng]), 14)
 }
 
 const meals = (p) => (p.meals || []).map((m) => MEAL[m]).join(', ')
@@ -67,14 +71,15 @@ function show(id, push = true) {
   if (!open) listScroll = $('scroll').scrollTop
   open = id
   const fact = (k, v) => (v ? [h('dt', {}, k), h('dd', {}, v)] : [])
-  $('detail').replaceChildren(
+  $('detail').replaceChildren(...[
     h('button', { class: 'back', onclick: () => hide() }, '← All places'),
     h('h2', {}, mark(p.diet), h('span', {}, p.name)),
     h('p', { class: 'where' }, p.address || [p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', ')),
     h('div', { class: 'acts' },
-      h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.approx ? encodeURIComponent([p.name, p.address || p.area, p.city].filter(Boolean).join(', ')) : `${p.lat},${p.lng}`}` }, 'Directions'),
+      h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.approx || !pinned(p) ? encodeURIComponent([p.name, p.address || p.area, p.city].filter(Boolean).join(', ')) : `${p.lat},${p.lng}`}` }, 'Directions'),
       !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&${new URLSearchParams({ query: [p.name, p.area, p.city].filter(Boolean).join(', '), ...(p.googlePlaceId && { query_place_id: p.googlePlaceId }) })}` }, p.mapsUrl || p.googlePlaceId ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
     p.approx && h('p', { class: 'warn' }, 'The pin shows the street or area, not the exact shop.', p.mapsUrl ? ' Use "Open on Google Maps" to find it.' : p.phone ? ' Call for directions.' : ''),
+    !pinned(p) && h('p', { class: 'warn' }, 'This place has no pin on this map. Use the buttons above to see it on Google Maps.'),
     p.auto && h('p', { class: 'note' }, 'These details were read from the video automatically and may have changed.'),
     h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
       fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),
@@ -82,12 +87,13 @@ function show(id, push = true) {
       fact('Phone', p.phone && h('a', { href: 'tel:' + p.phone.replace(/[^\d+]/g, '') }, p.phone)), fact('Website', p.website && h('a', { href: p.website, target: '_blank', rel: 'noopener' }, new URL(p.website).hostname))),
     p.notes && h('p', { class: 'verdict' }, p.notes),
     p.hygiene?.length > 0 && h('section', { class: 'clean' }, h('h3', {}, p.auto ? 'Cleanliness seen in the video' : 'Cleanliness we checked'), h('ul', {}, p.hygiene.map((x) => h('li', {}, HYGIENE[x])))),
-    ...p.reviews.map((r) => review(r)))
+    ...p.reviews.map((r) => review(r)),
+  ].filter((x) => x instanceof Node)) // replaceChildren would print a missing part as "false"
   $('listing').hidden = true; $('detail').hidden = false
   $('scroll').scrollTop = 0
   if (innerWidth <= 800) $('detail').scrollIntoView()
   draw(false)
-  map.setView([p.lat, p.lng], Math.max(map.getZoom(), 13))
+  if (pinned(p)) map.setView([p.lat, p.lng], Math.max(map.getZoom(), 13))
   if (push) history.pushState(null, '', '#' + id)
 }
 function hide(push = true) {

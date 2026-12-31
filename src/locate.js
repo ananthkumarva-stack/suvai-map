@@ -6,8 +6,15 @@ const LANDMARK = /^(?:opp(?:osite)?\.?|near|behind|beside|next to|nr\.?)\s+/i
 const STATE = /^(?:india|tamil ?nadu|tn)$/i
 // "Opposite St. Martin's Hospital" is found as "St. Martin's Hospital". The PIN code and the state only get in the way.
 const split = (s) => s.split(',').map((x) => x.replace(PIN, '').trim().replace(LANDMARK, '').trim()).filter((x) => x && !STATE.test(x))
-const pinOf = (s) => s.match(PIN)?.slice(1).join('') || ''
+export const pinOf = (s) => s.match(PIN)?.slice(1).join('') || ''
 const wrongPin = (pin, label) => Boolean(pin) && (label.match(/\b\d{6}\b/g) || []).some((x) => x !== pin)
+
+// The streets, areas and landmarks in an address, most exact first, without door numbers, the town or the shop's own name.
+const DOOR = /^(?:(?:door|shop|plot|old|new)\s*)?(?:no\b\.?)?\s*:?\s*\d[\w/-]*\s*/i
+export function addressParts({ name = '', area = '', address = '', city = '' }) {
+  const skip = [name.toLowerCase(), city.toLowerCase()]
+  return [...new Set([...split(address), ...split(area)].map((x) => x.replace(DOOR, '').trim()).filter((x) => x.length > 3 && !skip.includes(x.toLowerCase())))].slice(0, 5)
+}
 
 /** Whether two [lat, lng] points are within km of each other. */
 export function near([a, b], [c, d], km) {
@@ -60,10 +67,9 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
     return []
   }
 
-  // ---- for automatic posting: nobody checks, so it must be the right town and a single spot ----
-  /** @returns {Promise<{lat: number, lng: number, approx: boolean} | {hold: string}>} approx = the street or area, not the shop itself */
-  async function locate({ name, area, address, city }) {
-    const inState = (x) => ['IN-TN', 'IN-PY'].includes(x.state)
+  const inState = (x) => ['IN-TN', 'IN-PY'].includes(x.state)
+  /** @returns {Promise<{center: object} | {hold: string}>} */
+  async function town(city) {
     // place_rank: up to 12 is a district or bigger, 13 to 18 a city or town, 19 and up is a village, suburb, street or building.
     const towns = async (q) => {
       const all = (await ask(q)).filter((x) => inState(x) && ['place', 'boundary'].includes(x.category) && x.type !== 'postcode')
@@ -76,6 +82,14 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
     if (!center) return { hold: `Could not find ${city} in Tamil Nadu on the map` }
     // The same village name can be in several districts. A town wins over a far-off hamlet that shares its name.
     if (centers.some((x) => x.rank <= (center.rank <= 18 ? 18 : 99) && !near([x.lat, x.lng], [center.lat, center.lng], 25))) return { hold: `There is more than one ${city} in Tamil Nadu` }
+    return { center }
+  }
+
+  // ---- for automatic posting: nobody checks, so it must be the right town and a single spot ----
+  /** @returns {Promise<{lat: number, lng: number, approx: boolean} | {hold: string}>} approx = the street or area, not the shop itself */
+  async function locate({ name, area, address, city }) {
+    const { center, hold } = await town(city)
+    if (hold) return { hold }
 
     const pin = pinOf(address)
     const search = async (q) => (await ask(q)).filter((x) => inState(x) && x.rank >= 19 && x.type !== 'postcode'
@@ -88,10 +102,8 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
       const got = words(x.label.split(',')[0])
       return ['amenity', 'shop', 'building', 'tourism'].includes(x.category) && want.every((w) => got.includes(w))
     })
-    const door = /^(?:(?:door|shop|plot|old|new)\s*)?(?:no\b\.?)?\s*:?\s*\d[\w/-]*\s*/i
-    const usable = (x) => x.length > 3 && x.toLowerCase() !== city.toLowerCase() && x.toLowerCase() !== name.toLowerCase()
-    const parts = [...new Set([...split(address), ...split(area)].map((x) => x.replace(door, '').trim()).filter(usable))].slice(0, 5)
-    const areas = split(area).filter(usable)
+    const parts = addressParts({ name, area, address, city })
+    const areas = split(area).filter((x) => parts.includes(x))
     // "Gandhi Road, West Tambaram, Chennai" before "Gandhi Road, Chennai".
     const tries = [...new Set([...parts.flatMap((x) => areas.filter((a) => a !== x).map((a) => `${x}, ${a}, ${city}`)), ...parts.map((x) => `${x}, ${city}`)])].slice(0, 8)
     let spot = null
@@ -112,5 +124,5 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
     if (center.rank >= 19) return { lat: center.lat, lng: center.lng, approx: true }
     return { hold: parts.length ? `Could not find the street or area in ${city}. Place the pin by hand` : `Only the town (${city}) is known. Place the pin by hand` }
   }
-  return { geocode, locate }
+  return { geocode, locate, town }
 }
