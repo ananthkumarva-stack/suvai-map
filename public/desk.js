@@ -33,7 +33,9 @@ async function refresh() { state = await call('GET', 'state'); home() }
 function home() {
   const s = state.lastSync
   const live = state.videos.filter((v) => !v.gone)
-  const groups = { new: ['To review', live.filter((v) => v.status === 'new')], done: ['On the map', state.places], skipped: ['Skipped', live.filter((v) => v.status === 'skipped')] }
+  const queued = live.filter((v) => v.queued)
+  const groups = { new: ['To review', live.filter((v) => v.status === 'new' && !v.queued)], ...((queued.length || state.channels.length > 0) && { queued: ['From channels, waiting', queued] }), done: ['On the map', state.places], skipped: ['Skipped', live.filter((v) => v.status === 'skipped')] }
+  if (!groups[tab]) tab = 'new'
   const auto = h('input', { type: 'checkbox', checked: state.autoPost, disabled: !state.hasGemini, onchange: act(async () => {
     const r = await call('POST', 'autopost', { on: auto.checked }).catch((x) => { auto.checked = !auto.checked; throw x })
     state.autoPost = r.autoPost; say(r.autoPost ? 'New videos go on the map by themselves' : 'New videos wait here for you')
@@ -54,14 +56,35 @@ function home() {
         field('Add one video', 'url', '', { placeholder: 'https://youtu.be/…', required: true }), h('button', { class: 'btn plain' }, 'Add video')),
       h('p', { class: 'note', style: 'margin-top:14px' }, 'Know a home kitchen or mess that has no video? ',
         h('button', { class: 'btn', style: 'margin-left:4px', onclick: () => edit(null, null) }, 'Add a place by hand'))),
+    channelBox(),
     h('div', { class: 'tabs', role: 'tablist' }, Object.entries(groups).map(([k, [name, list]]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { tab = k; home() } }, `${name} (${list.length})`))),
-    h('ul', { class: 'vids' }, groups[tab][1].length ? groups[tab][1].map(tab === 'done' ? placeRow : videoRow) : h('li', { class: 'empty', style: 'display:block' }, { new: 'No videos waiting. Add some to your playlist, then check now.', done: 'No places yet.', skipped: 'Nothing skipped.' }[tab])))
+    h('ul', { class: 'vids' }, groups[tab][1].length ? [...groups[tab][1].slice(0, MOST).map(tab === 'done' ? placeRow : videoRow), groups[tab][1].length > MOST && h('li', { class: 'empty', style: 'display:block' }, `Showing the first ${MOST}.`)] : h('li', { class: 'empty', style: 'display:block' }, { new: 'No videos waiting. Add some to your playlist, then check now.', queued: 'No channel videos waiting.', done: 'No places yet.', skipped: 'Nothing skipped.' }[tab])))
 }
 
+const yearAgo = () => { const d = new Date(); d.setFullYear(d.getFullYear() - 1); return d.toISOString().slice(0, 10) }
+function channelBox() {
+  const can = state.hasYouTubeKey && state.hasGemini
+  const added = (r) => (r.error ? `Saved, but the videos could not be read: ${r.error}` : `${r.known ? 'Updated' : 'Added'} ${r.title}. ${r.added} new videos to look at`)
+  return h('div', { class: 'box' }, h('h2', {}, 'YouTube channels'),
+    h('p', { class: 'note' }, 'New videos are picked up by themselves. Their titles and descriptions are read first, and only likely ones are watched, after the videos in your playlist.'),
+    !can && h('p', { class: 'note bad' }, 'To follow channels, set both YOUTUBE_API_KEY and GEMINI_API_KEY in .env.'),
+    h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const f = e.target; say('Reading the channel'); const r = await call('POST', 'channels', { url: f.url.value, since: f.since.value }); say(added(r)); await refresh() }) },
+      field('Channel link', 'url', '', { placeholder: 'https://www.youtube.com/@name', required: true, disabled: !can }),
+      h('label', { class: 'date' }, 'Videos since', h('input', { name: 'since', type: 'date', value: yearAgo(), max: new Date().toISOString().slice(0, 10), required: true, disabled: !can })),
+      h('button', { class: 'btn', disabled: !can }, 'Add channel')),
+    state.sortError && h('p', { class: 'note bad' }, `Titles could not be checked: ${state.sortError}`),
+    state.channels.length > 0 && h('ul', { class: 'chans' }, state.channels.map((c) => h('li', {}, h('div', {}, h('a', { href: `https://www.youtube.com/channel/${c.id}`, target: '_blank', rel: 'noopener' }, c.title),
+      h('small', {}, `Since ${new Date(c.since).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}. ${c.onMap} on the map, ${c.waiting} waiting, ${c.skipped} skipped`),
+      c.error && h('small', { class: 'bad' }, c.error)),
+    h('button', { class: 'btn plain', 'aria-label': `Remove ${c.title}`, onclick: act(async () => { if (!confirm(`Stop following ${c.title}? Places already on the map stay. Its videos that are still waiting are removed.`)) return; await call('DELETE', `channels/${c.id}`); await refresh() }) }, 'Remove')))))
+}
+
+const MOST = 200 // rows shown in one tab
 const thumb = (id) => h('img', { src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, alt: '', loading: 'lazy' })
 function videoRow(v) {
   return h('li', {}, thumb(v.id), h('div', {}, h('strong', {}, v.title), h('small', {}, [v.channel, day(v.publishedAt)].filter(Boolean).join(', ')),
     v.drafts?.length ? v.drafts.map((d) => h('small', { style: 'display:block' }, d.hold ? `${d.name || 'Unnamed place'}: ${d.hold}` : `Found: ${d.name}`)) : v.drafts && h('small', { style: 'display:block' }, 'No eatery found in the video'),
+    v.status === 'skipped' && v.skippedWhy && h('small', { style: 'display:block' }, `Skipped by itself: ${v.skippedWhy}`),
     v.error && h('small', { class: 'bad', style: 'display:block' }, v.error)),
   h('div', { class: 'do' }, v.status === 'skipped'
     ? h('button', { class: 'btn plain', onclick: act(async () => { await call('POST', `videos/${v.id}/restore`); await refresh() }) }, 'Bring back')

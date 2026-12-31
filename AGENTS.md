@@ -3,11 +3,16 @@
 - Purpose: small, homely, hygienic, low-cost, non-commercial eateries for everyday meals. Not restaurants in general.
 
 - Plain Node with no framework or build step. Keep it that way unless the person asks.
+- Keep `README.md`, `.env.example` and this file up to date with every change (Kumar asked for this).
 - Run `npm test` before every commit. A push to `main` that passes is installed on the home server within minutes.
 - Never commit `.env` or anything in `data/`.
-- Playlist videos go on the map by themselves (Kumar asked for this), but only when every check in `src/autopost.js` and `src/locate.js` passes.
+- Playlist and channel videos go on the map by themselves (Kumar asked for this), but only when every check in `src/autopost.js` and `src/locate.js` passes.
   Anything doubtful waits on the review desk with a reason in `draft.hold`. Keep it that way: no guessed names or places in public.
 - A place that a person removes, or a video they bring back from Skipped, is never posted automatically again (`noAuto`).
+- Channel videos (`src/channels.js`, `source: 'channel'`) never go ahead of the person's own: playlist and single videos first, with part of the day kept for them.
+  Only clear misses are skipped without a person, always with the reason in `skippedWhy`. When unsure, watch the video or leave it on the desk.
+- The home page credits every followed channel and every channel with a video on the map. Keep that.
+- YouTube data must be refreshed within 30 days, so every stored video is read again at each check (`doSync`).
 - Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand. One exception, `src/google.js`:
   coordinates from the Places API are kept with `googleAt`, refreshed after 20 days, dropped before 30, and shown only on a Google map.
 - `GOOGLE_PLACES_SERVER_KEY` is secret. Never send it to a browser. Only `GOOGLE_MAPS_API_KEY` is public.
