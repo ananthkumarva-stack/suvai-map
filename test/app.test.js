@@ -446,3 +446,27 @@ test('Google locations are refreshed after 20 days and never kept past 30', asyn
   t.g.status = 200; await t.app.upkeep(); assert.deepEqual([p.lat, await seen()], [12.26, 1])
   t.app.server.close()
 })
+
+test("videos wait for Google's daily limit and are never given up on", async () => {
+  const C = 'ccccccccccc', daily = { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } }
+  let refuse = daily, only = null
+  const asked = []
+  const fetch = async (u, o) => {
+    if (!String(u).includes('generativelanguage')) return reply([A, B, C].map((id) => entry(id, id)).join(''))
+    const id = JSON.parse(o.body).contents[0].parts[0].fileData.fileUri.slice(-11); asked.push(id)
+    if (refuse && (!only || only === id)) return { ok: false, status: 429, json: async () => refuse }
+    return reply({ candidates: [{ content: { parts: [{ text: '{"restaurants":[]}' }] } }] })
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST }, fetch, dataDir: dir, log() {}, geminiWaits: { waits: [1], wait: async () => {} } })
+  const check = async () => { asked.length = 0; await app.sync(); await new Promise((r) => setTimeout(r, 80)); return [...asked] }
+  const v = app.store.data.videos
+  for (let i = 0; i < 5; i++) assert.equal((await check()).length, 2) // one try with each model, then stop until the next check
+  assert.ok(Object.values(v).every((x) => !x.tries && x.status === 'new' && !x.drafts)); assert.equal(app.store.data.usage.gemini, 0)
+  assert.match(v[A].error, /tried again by itself/)
+  // One video that is always too much for the per-minute limit goes last and does not stop the others.
+  refuse = { error: { code: 429, message: 'Quota exceeded: input tokens per minute' } }; only = A
+  await check(); assert.ok(v[B].drafts && v[C].drafts && !v[A].drafts)
+  refuse = null; await check()
+  assert.ok(v[A].drafts); assert.equal(v[A].error, '')
+})

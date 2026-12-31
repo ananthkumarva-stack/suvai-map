@@ -38,7 +38,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const { geocode, locate, town } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
   // Google's terms allow its locations on a Google map only, so the browser key is needed too.
   const google = env.GOOGLE_PLACES_SERVER_KEY && env.GOOGLE_MAPS_API_KEY ? makeGoogle({ fetch, key: env.GOOGLE_PLACES_SERVER_KEY, town }) : null
-  const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 10)
+  const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 50)
   if (env.PLAYLIST_URL && !data.playlistUrl) data.playlistUrl = env.PLAYLIST_URL
 
   // ---- playlist and drafts ----
@@ -63,14 +63,19 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     try {
       v.drafts = (await analyse(fetch, gemini, v, geminiWaits)).map(cleanDraft)
       v.error = ''
-      v.tries = 0
+      v.tries = v.waits = 0
       v.draftedBy = DRAFT_VERSION
     } catch (e) {
       v.error = e.message
-      if (e.busy) data.usage.gemini-- // a busy server does not use up the day's limit
-      else v.tries = (v.tries || 0) + 1
+      if (e.busy) {
+        data.usage.gemini-- // a busy server does not use up the day's limit
+        v.waits = (v.waits || 0) + 1
+      } else v.tries = (v.tries || 0) + 1
+      await store.save()
+      return { daily: Boolean(e.daily) }
     }
     await store.save()
+    return { daily: false }
   }
 
   // Read from the description each time, so drafts made earlier get their link too.
@@ -122,11 +127,12 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     drafting = true
     try {
       let limit = false
-      for (const v of Object.values(data.videos)) {
+      // Videos that Google turned away before go last, so one that never fits its limits cannot hold up the others.
+      for (const v of Object.values(data.videos).sort((a, b) => (a.waits || 0) - (b.waits || 0))) {
         if (v.status !== 'new' || v.gone) continue
         // Drafts from before automatic posting lack the answers its checks need, so those videos are watched again.
         const stale = data.autoPost && !v.noAuto && v.drafts?.length && v.draftedBy !== DRAFT_VERSION
-        if (!limit && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).catch((e) => { limit = true; log('drafts paused:', e.message) })
+        if (!limit && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
         await postConfident(v).catch((e) => log('automatic posting will be tried again:', v.id, e.message))
       }
     } finally { drafting = false }

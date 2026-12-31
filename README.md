@@ -57,7 +57,8 @@ The playlist is checked every `SYNC_HOURS` (3) hours, or at once with "Save and 
 
 If only the street or area is found, the public page says that the pin is approximate. Everything else waits under "To review" with
 the reason. A second video of a place that is already on the map is added to that place. A place you remove is not posted again.
-At most `GEMINI_DAILY_LIMIT` (10) videos are watched a day; the rest follow the next day.
+At most `GEMINI_DAILY_LIMIT` (50) videos are watched a day; the rest follow the next day. Google's free tier has its own daily limits, which can be
+lower (for example 8 hours of YouTube video). Videos over them wait and are tried again at the next checks.
 
 ## Locations from Google
 
