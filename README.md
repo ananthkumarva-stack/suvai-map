@@ -42,6 +42,7 @@ To undo a release, `git revert` the commit and push.
 | Setting | Without it |
 |---|---|
 | `YOUTUBE_API_KEY` | Reads the newest 15 playlist videos only, and can't tell when one is removed |
+| `GOOGLE_PLACES_SERVER_KEY` | Automatic posting looks places up on OpenStreetMap only, which misses many small shops |
 | `GEMINI_API_KEY` | You type in the restaurant and dishes, and nothing is posted automatically |
 
 ## What is posted automatically
@@ -51,11 +52,19 @@ The playlist is checked every `SYNC_HOURS` (3) hours, or at once with "Save and 
 - its name is on a sign, spoken or written in the description;
 - it is clearly small and homely, not commercial, and a meal costs ₹200 or less (or no price is given);
 - the video raises no concern, such as dirt or the shop having closed;
-- OpenStreetMap finds the shop, or its street, area or village, in the right part of Tamil Nadu or Puducherry.
+- Google finds exactly one shop with that name in the right town and street or area (with `GOOGLE_PLACES_SERVER_KEY`), or
+  OpenStreetMap finds the shop, or its street, area or village, in the right part of Tamil Nadu or Puducherry.
 
 If only the street or area is found, the public page says that the pin is approximate. Everything else waits under "To review" with
 the reason. A second video of a place that is already on the map is added to that place. A place you remove is not posted again.
 At most `GEMINI_DAILY_LIMIT` (10) videos are watched a day; the rest follow the next day.
+
+## Locations from Google
+
+Google allows its coordinates to be kept for 30 days and shown only on a Google map. So the app asks again after 20 days, hides a
+place whose location is older than 29 days, and leaves these pins off the OpenStreetMap fallback. A pin you place by hand has no such limit.
+To use it, enable "Places API (New)", create a key restricted to that API with no website restriction, and put it in `.env`.
+It needs `GOOGLE_MAPS_API_KEY` as well.
 
 ## Data
 

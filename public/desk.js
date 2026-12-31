@@ -47,6 +47,8 @@ function home() {
       !state.hasYouTubeKey && h('p', { class: 'note' }, 'Without a YouTube key, only the newest 15 videos are read. Add older ones below.'),
       !state.hasGemini && h('p', { class: 'note' }, 'Without a Gemini key, you fill in the place and dishes yourself, and nothing is posted automatically.'),
       h('div', { class: 'checks', style: 'margin-top:14px' }, h('label', {}, auto, 'Post places automatically when the name, type and location are clear')),
+      state.googleError && h('p', { class: 'note bad' }, `Google place lookup failed: ${state.googleError}`),
+      state.hasGemini && !state.hasGoogle && h('p', { class: 'note' }, 'Locations come from OpenStreetMap, which misses many small shops. Google place lookup is off: see GOOGLE_PLACES_SERVER_KEY in .env.example.'),
       state.hasGemini && h('p', { class: 'note' }, 'Doubtful ones wait under "To review" with the reason.'),
       h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const r = await call('POST', 'videos', { url: e.target.url.value }); say(r.already ? 'That video is already here' : 'Video added'); await refresh() }) },
         field('Add one video', 'url', '', { placeholder: 'https://youtu.be/…', required: true }), h('button', { class: 'btn plain' }, 'Add video')),
@@ -67,7 +69,8 @@ function videoRow(v) {
 }
 function placeRow(p) {
   return h('li', {}, p.reviews[0] ? thumb(p.reviews[0].videoId) : h('span', { class: 'noimg' }), h('div', {}, h('strong', {}, p.name), h('small', {}, [p.area, p.city].filter(Boolean).join(', '), p.manual && !p.reviews.length ? ', added by hand' : `, ${p.reviews.length} ${p.reviews.length === 1 ? 'video' : 'videos'}`),
-    p.auto && h('small', { style: 'display:block' }, p.approx ? 'Posted automatically. The pin shows the street or area, not the exact shop' : 'Posted automatically')),
+    p.auto && h('small', { style: 'display:block' }, p.approx ? 'Posted automatically. The pin shows the street or area, not the exact shop' : 'Posted automatically'),
+    p.lat == null && h('small', { class: 'bad', style: 'display:block' }, 'Hidden: its Google location is out of date. It returns when Google answers, or place the pin yourself')),
     h('div', { class: 'do' }, h('button', { class: 'btn plain', onclick: act(async () => { if (!confirm(`Remove ${p.name} from the map? Its videos go back to "To review".`)) return; await call('DELETE', `places/${p.id}`); await refresh() }) }, 'Remove'),
       h('button', { class: 'btn', onclick: () => edit(null, p) }, 'Edit')))
 }
@@ -161,9 +164,11 @@ function edit(v, p, draftIndex = 0) {
         v && [h('h2', {}, 'The review'), h('label', {}, 'Verdict in your own words', h('textarea', { name: 'verdict', rows: 2, maxLength: 400, value: d.verdict || '' })), h('h2', {}, 'Dishes'), dishes, h('button', { type: 'button', class: 'btn plain', onclick: () => addDish() }, 'Add dish'),
           h('p', { style: 'margin-top:16px' }, h('label', { style: 'color:inherit' }, more, 'This video has another place to add'))],
         h('div', { class: 'acts' }, h('button', { class: 'btn' }, p ? 'Save' : 'Put on the map'), h('button', { type: 'button', class: 'btn plain', onclick: home }, 'Cancel')))))
-  ready = makeMap(pick, { center: pos || [10.8, 78.6], zoom: pos ? 17 : 7, businesses: true })
+  // A location from Google may only be shown on a Google map.
+  const google = Boolean(d.googleAt)
+  ready = makeMap(pick, { center: (!google && pos) || [10.8, 78.6], zoom: pos && !google ? 17 : 7, businesses: true })
   ready.then((map) => map.onClick((a, b, placeId) => { put(a, b); if (placeId) placeIdBox.value = placeId }))
-  if (pos) put(...pos)
+  if (pos) ready.then((map) => { if (!google || map.kind === 'google') put(...pos, google ? 17 : undefined) })
   // Suggest pins straight away from the name, area and town that were found.
   else if (gmap.value) fromLink({ preventDefault() {}, currentTarget: gmap }).then(() => pick.scrollIntoView({ block: 'center' }))
   else if (!p && query.value.trim().length >= 3) find({ preventDefault() {}, currentTarget: query })

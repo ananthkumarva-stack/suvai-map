@@ -359,3 +359,90 @@ test('drafts from before automatic posting are watched again, and edits by a per
   await t.settle()
   assert.deepEqual([t.asked.length, t.places().length, t.places()[0].reviews.length, t.places()[0].reviews[0].verdict, t.data.videos[A].status], [1, 1, 1, 'My own words', 'done'])
 })
+
+// ---- Google place lookup ----
+const gplace = (name, address, lat, lng, extra = {}) => ({ id: 'ChIJabcdefghijk', location: { latitude: lat, longitude: lng }, displayName: { text: name }, formattedAddress: address,
+  addressComponents: [['Vengikkal', 'sublocality'], ['Tiruvannamalai', 'locality'], ['Tamil Nadu', 'administrative_area_level_1'], ['606604', 'postal_code']].map(([longText, t]) => ({ longText, types: [t] })), ...extra })
+const KUMARAN = { ...good, name: 'Sri Kumaran Mess', area: 'Vengikkal', city: 'Tiruvannamalai', address: 'No : 375, Selva Nagar Main Road, Vengikkal, Tiruvannamalai, Tamil Nadu 606604' }
+const SHOP = gplace('Sri Kumaran Mess', 'Selva Nagar Main Road, Vengikkal, Tiruvannamalai, Tamil Nadu 606604', 12.26, 79.07)
+const TVM = { 'Tiruvannamalai, Tamil Nadu': [osm('Tiruvannamalai', 12.23, 79.07, 18)] }
+const KEYS = { GOOGLE_MAPS_API_KEY: 'browser-key', GOOGLE_PLACES_SERVER_KEY: 'server-key' }
+
+async function withGoogle({ places, env = KEYS, draft = KUMARAN, map = TVM }) {
+  const g = { places, calls: [], status: 200, details: null }
+  const fetch = async (u, o) => {
+    u = String(u)
+    if (u.startsWith('https://places.googleapis.com/')) {
+      g.calls.push([u, o])
+      const b = u.endsWith(':searchText') ? { places: g.places } : g.details
+      return { ok: g.status === 200 && Boolean(b), status: b ? g.status : 404, json: async () => (g.status === 200 ? b || {} : { error: { message: 'API key not valid' } }) }
+    }
+    if (u.includes('generativelanguage')) return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: [draft] }) }] } }] })
+    if (u.includes('nominatim')) return reply(map[new URL(u).searchParams.get('q')] || [])
+    return reply(entry(A, 'One'))
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const make = (e) => createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ...e }, fetch, dataDir: dir, geoGap: 0, log() {} })
+  const app = await make(env)
+  const settle = async (x = app) => { await x.upkeep(); await x.sync(); await new Promise((r) => setTimeout(r, 80)); return Object.values(x.store.data.places) }
+  return { g, app, make, settle, hold: (x = app) => x.store.data.videos[A].drafts?.[0]?.hold }
+}
+
+test('Google finds a shop that OpenStreetMap does not know, also for one already waiting', async () => {
+  const t = await withGoogle({ places: [SHOP], env: {} })
+  assert.equal((await t.settle()).length, 0); assert.match(t.hold(), /street or area/); assert.equal(t.g.calls.length, 0)
+  const later = await t.make(KEYS)
+  const [p] = await t.settle(later)
+  assert.deepEqual([p.lat, p.approx, p.googlePlaceId, Boolean(p.googleAt)], [12.26, false, 'ChIJabcdefghijk', true])
+  assert.equal(t.g.calls[0][1].headers['x-goog-api-key'], 'server-key')
+  // Without the browser key there is no Google map to show it on, so Google is not asked.
+  const half = await withGoogle({ places: [SHOP], env: { GOOGLE_PLACES_SERVER_KEY: 'server-key' } })
+  await half.settle(); assert.equal(half.g.calls.length, 0)
+})
+
+test('Google results that are not surely this shop are not used', async () => {
+  const other = (c) => SHOP.addressComponents.map((x) => ({ ...x, longText: c[x.types[0]] ?? x.longText }))
+  for (const places of [
+    [], [{ ...SHOP, displayName: { text: 'Hotel Ashoka' } }], [SHOP, { ...SHOP, id: 'ChIJzzzzzzzzzzz' }],
+    [{ ...SHOP, addressComponents: other({ administrative_area_level_1: 'Kerala' }) }],
+    [{ ...SHOP, formattedAddress: 'Car Street, Tiruvannamalai', addressComponents: other({ sublocality: 'Car Street', postal_code: '606601' }) }],
+    [{ ...SHOP, location: { latitude: 13.08, longitude: 80.27 }, addressComponents: other({ locality: 'Chennai', postal_code: '600001' }) }],
+  ]) {
+    const t = await withGoogle({ places })
+    assert.equal((await t.settle()).length, 0); assert.match(t.hold(), /street or area/)
+    await t.settle(); assert.equal(t.g.calls.length, 1) // asked once, not at every check
+  }
+  const closed = await withGoogle({ places: [{ ...SHOP, businessStatus: 'CLOSED_PERMANENTLY' }] })
+  await closed.settle(); assert.match(closed.hold(), /closed/)
+  const trichy = await withGoogle({ places: [SHOP], draft: { ...KUMARAN, city: 'Arunai', address: 'Vengikkal' }, map: { 'Arunai, Tamil Nadu': TVM['Tiruvannamalai, Tamil Nadu'] } })
+  assert.equal((await trichy.settle()).length, 1) // another name for the town
+})
+
+test('a Google error does not stop posting, and the pin becomes exact later', async () => {
+  const map = { ...TVM, 'Vengikkal, Tiruvannamalai': [osm('Vengikkal, Tiruvannamalai', 12.25, 79.06, 19)] }
+  const t = await withGoogle({ places: [SHOP], map }); t.g.status = 403
+  assert.deepEqual((await t.settle()).map((p) => [p.lat, p.approx, p.googleAt]), [[12.25, true, undefined]])
+  t.g.status = 200
+  assert.deepEqual((await t.settle()).map((p) => [p.lat, p.approx, Boolean(p.googleAt)]), [[12.26, false, true]])
+})
+
+test('Google locations are refreshed after 20 days and never kept past 30', async () => {
+  const days = (n) => new Date(Date.now() - n * 864e5).toISOString()
+  const t = await withGoogle({ places: [SHOP] })
+  const [p] = await t.settle(), n = t.g.calls.length
+  p.googleAt = days(10); await t.app.upkeep(); assert.equal(t.g.calls.length, n)
+  p.googleAt = days(21); t.g.details = { id: 'ChIJnewnewnewne', location: { latitude: 12.27, longitude: 79.08 } }
+  await t.app.upkeep(); assert.deepEqual([p.lat, p.googlePlaceId], [12.27, 'ChIJnewnewnewne']); assert.ok(Date.parse(p.googleAt) > Date.now() - 6e4)
+  p.googleAt = days(21); t.g.details = null // the ID is gone: search again
+  await t.app.upkeep(); assert.equal(p.lat, 12.26)
+
+  await new Promise((r) => t.app.server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${t.app.server.address().port}`
+  const seen = async () => (await (await fetch(base + '/api/places')).json()).places.filter((x) => !x.sample).length
+  assert.ok(!(await (await fetch(base + '/api/config')).text()).includes('server-key'))
+  assert.equal(await seen(), 1)
+  p.googleAt = days(30); assert.equal(await seen(), 0) // even before the next check
+  t.g.status = 500; await t.app.upkeep(); assert.equal(p.lat, null)
+  t.g.status = 200; await t.app.upkeep(); assert.deepEqual([p.lat, await seen()], [12.26, 1])
+  t.app.server.close()
+})

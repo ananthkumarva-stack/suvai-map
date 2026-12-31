@@ -8,7 +8,9 @@
 - Playlist videos go on the map by themselves (Kumar asked for this), but only when every check in `src/autopost.js` and `src/locate.js` passes.
   Anything doubtful waits on the review desk with a reason in `draft.hold`. Keep it that way: no guessed names or places in public.
 - A place that a person removes, or a video they bring back from Skipped, is never posted automatically again (`noAuto`).
-- Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand.
+- Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand. One exception, `src/google.js`:
+  coordinates from the Places API are kept with `googleAt`, refreshed after 20 days, dropped before 30, and shown only on a Google map.
+- `GOOGLE_PLACES_SERVER_KEY` is secret. Never send it to a browser. Only `GOOGLE_MAPS_API_KEY` is public.
   A pasted Google Maps link is kept as a link only; its location just moves the desk's map view.
   Google place IDs may be stored. Google results (Places search) only move the view; the person clicks to place the pin.
 - Maps go through `public/mapkit.js` (Google when GOOGLE_MAPS_API_KEY is set, else Leaflet). Don't call `L.` or `google.` elsewhere.
