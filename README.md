@@ -5,8 +5,10 @@ roadside stalls) where people can get their everyday breakfast, lunch and dinner
 Places come from a YouTube playlist of food reviews, or are added by hand on the review desk.
 
 - **Map** (`/`): search and filter by city, meal, type of place, price of a meal, monthly plan, veg or non-veg, and reviewer.
-- **Review desk** (`/desk`): set the playlist, review new videos, add places by hand, place pins. Nothing goes public without approval.
-- **Auto-fill**: with a Gemini key, each video is watched and the form is drafted, with a warning on commercial restaurants.
+- **Review desk** (`/desk`): set the playlist, review new videos, add places by hand, place pins, and switch automatic posting on or off.
+- **Automatic posting**: with a Gemini key, add a video to the playlist and the rest happens by itself: it is watched, its details
+  are filled in, the location is looked up, and it goes on the map. See below for what waits on the desk instead.
+- **Auto-fill**: the same details fill in the desk's form for the videos that wait.
   Without one, the town, phone, address, hours, meals and type are guessed from the title and description.
 - **Maps**: Google Maps with a `GOOGLE_MAPS_API_KEY` (shop-name search and clickable shops on the desk), OpenStreetMap without.
 
@@ -40,7 +42,20 @@ To undo a release, `git revert` the commit and push.
 | Setting | Without it |
 |---|---|
 | `YOUTUBE_API_KEY` | Reads the newest 15 playlist videos only, and can't tell when one is removed |
-| `GEMINI_API_KEY` | You type in the restaurant and dishes. With it, drafts are filled in for you to check |
+| `GEMINI_API_KEY` | You type in the restaurant and dishes, and nothing is posted automatically |
+
+## What is posted automatically
+
+The playlist is checked every `SYNC_HOURS` (3) hours, or at once with "Save and check now". A place goes on the map when:
+
+- its name is on a sign, spoken or written in the description;
+- it is clearly small and homely, not commercial, and a meal costs ₹200 or less (or no price is given);
+- the video raises no concern, such as dirt or the shop having closed;
+- OpenStreetMap finds the shop, or its street, area or village, in the right part of Tamil Nadu or Puducherry.
+
+If only the street or area is found, the public page says that the pin is approximate. Everything else waits under "To review" with
+the reason. A second video of a place that is already on the map is added to that place. A place you remove is not posted again.
+At most `GEMINI_DAILY_LIMIT` (10) videos are watched a day; the rest follow the next day.
 
 ## Data
 

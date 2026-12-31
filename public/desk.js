@@ -34,6 +34,10 @@ function home() {
   const s = state.lastSync
   const live = state.videos.filter((v) => !v.gone)
   const groups = { new: ['To review', live.filter((v) => v.status === 'new')], done: ['On the map', state.places], skipped: ['Skipped', live.filter((v) => v.status === 'skipped')] }
+  const auto = h('input', { type: 'checkbox', checked: state.autoPost, disabled: !state.hasGemini, onchange: act(async () => {
+    const r = await call('POST', 'autopost', { on: auto.checked }).catch((x) => { auto.checked = !auto.checked; throw x })
+    state.autoPost = r.autoPost; say(r.autoPost ? 'New videos go on the map by themselves' : 'New videos wait here for you')
+  }) })
   root.replaceChildren(
     h('div', { class: 'bar' }, h('h1', {}, 'Review desk'), h('a', { href: '/' }, 'Open the map')),
     h('div', { class: 'box' },
@@ -41,7 +45,9 @@ function home() {
         field('Playlist link', 'url', state.playlistUrl, { placeholder: 'https://www.youtube.com/playlist?list=…', required: true }), h('button', { class: 'btn' }, 'Save and check now')),
       s && h('p', { class: 'note' + (s.ok ? '' : ' bad') }, `Last checked ${new Date(s.at).toLocaleString()}. ${s.ok ? `${s.added} new.` : s.message}`),
       !state.hasYouTubeKey && h('p', { class: 'note' }, 'Without a YouTube key, only the newest 15 videos are read. Add older ones below.'),
-      !state.hasGemini && h('p', { class: 'note' }, 'Without a Gemini key, you fill in the place and dishes yourself.'),
+      !state.hasGemini && h('p', { class: 'note' }, 'Without a Gemini key, you fill in the place and dishes yourself, and nothing is posted automatically.'),
+      h('div', { class: 'checks', style: 'margin-top:14px' }, h('label', {}, auto, 'Post places automatically when the name, type and location are clear')),
+      state.hasGemini && h('p', { class: 'note' }, 'Doubtful ones wait under "To review" with the reason.'),
       h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const r = await call('POST', 'videos', { url: e.target.url.value }); say(r.already ? 'That video is already here' : 'Video added'); await refresh() }) },
         field('Add one video', 'url', '', { placeholder: 'https://youtu.be/…', required: true }), h('button', { class: 'btn plain' }, 'Add video')),
       h('p', { class: 'note', style: 'margin-top:14px' }, 'Know a home kitchen or mess that has no video? ',
@@ -53,14 +59,15 @@ function home() {
 const thumb = (id) => h('img', { src: `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, alt: '', loading: 'lazy' })
 function videoRow(v) {
   return h('li', {}, thumb(v.id), h('div', {}, h('strong', {}, v.title), h('small', {}, [v.channel, day(v.publishedAt)].filter(Boolean).join(', ')),
-    v.drafts?.length ? h('small', { style: 'display:block' }, `Found: ${v.drafts.map((d) => d.name).join(', ')}`) : v.drafts && h('small', { style: 'display:block' }, 'No eatery found in the video'),
+    v.drafts?.length ? v.drafts.map((d) => h('small', { style: 'display:block' }, d.hold ? `${d.name || 'Unnamed place'}: ${d.hold}` : `Found: ${d.name}`)) : v.drafts && h('small', { style: 'display:block' }, 'No eatery found in the video'),
     v.error && h('small', { class: 'bad', style: 'display:block' }, v.error)),
   h('div', { class: 'do' }, v.status === 'skipped'
     ? h('button', { class: 'btn plain', onclick: act(async () => { await call('POST', `videos/${v.id}/restore`); await refresh() }) }, 'Bring back')
     : [h('button', { class: 'btn plain', onclick: act(async () => { await call('POST', `videos/${v.id}/skip`); await refresh() }) }, 'Skip'), h('button', { class: 'btn', onclick: () => edit(v) }, 'Review')]))
 }
 function placeRow(p) {
-  return h('li', {}, p.reviews[0] ? thumb(p.reviews[0].videoId) : h('span', { class: 'noimg' }), h('div', {}, h('strong', {}, p.name), h('small', {}, [p.area, p.city].filter(Boolean).join(', '), p.manual && !p.reviews.length ? ', added by hand' : `, ${p.reviews.length} ${p.reviews.length === 1 ? 'video' : 'videos'}`)),
+  return h('li', {}, p.reviews[0] ? thumb(p.reviews[0].videoId) : h('span', { class: 'noimg' }), h('div', {}, h('strong', {}, p.name), h('small', {}, [p.area, p.city].filter(Boolean).join(', '), p.manual && !p.reviews.length ? ', added by hand' : `, ${p.reviews.length} ${p.reviews.length === 1 ? 'video' : 'videos'}`),
+    p.auto && h('small', { style: 'display:block' }, p.approx ? 'Posted automatically. The pin shows the street or area, not the exact shop' : 'Posted automatically')),
     h('div', { class: 'do' }, h('button', { class: 'btn plain', onclick: act(async () => { if (!confirm(`Remove ${p.name} from the map? Its videos go back to "To review".`)) return; await call('DELETE', `places/${p.id}`); await refresh() }) }, 'Remove'),
       h('button', { class: 'btn', onclick: () => edit(null, p) }, 'Edit')))
 }
@@ -114,7 +121,8 @@ function edit(v, p, draftIndex = 0) {
   query.addEventListener('keydown', (e) => { if (e.key === 'Enter') find(e) })
   const box = (name, value, label, on) => h('label', {}, h('input', { type: 'checkbox', name, value, checked: Boolean(on) }), label)
   const fresh = h('div', {}, h('h2', {}, 'Place'),
-    d.commercial && h('p', { class: 'warn' }, 'This looks like a commercial restaurant. Suvai Map is for small, homely eateries, so consider skipping it.'),
+    d.hold && h('p', { class: 'warn' }, `Why this waits for you: ${d.hold}`),
+    d.commercial && !d.hold && h('p', { class: 'warn' }, 'This looks like a commercial restaurant. Suvai Map is for small, homely eateries, so consider skipping it.'),
     h('div', { class: 'grid' },
     field('Name', 'name', d.name, { wide: true, required: true }), field('Area', 'area', d.area), field('City or town', 'city', d.city, { required: true }), field('Address', 'address', d.address, { wide: true }),
     h('label', {}, 'Type of place', h('select', { name: 'kind' }, Object.entries(KIND).map(([k, t]) => h('option', { value: k, selected: (d.kind || 'home') === k }, t)))),

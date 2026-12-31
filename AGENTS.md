@@ -5,7 +5,9 @@
 - Plain Node with no framework or build step. Keep it that way unless the person asks.
 - Run `npm test` before every commit. A push to `main` that passes is installed on the home server within minutes.
 - Never commit `.env` or anything in `data/`.
-- Nothing from YouTube or Gemini goes public without approval on the review desk.
+- Playlist videos go on the map by themselves (Kumar asked for this), but only when every check in `src/autopost.js` and `src/locate.js` passes.
+  Anything doubtful waits on the review desk with a reason in `draft.hold`. Keep it that way: no guessed names or places in public.
+- A place that a person removes, or a video they bring back from Skipped, is never posted automatically again (`noAuto`).
 - Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand.
   A pasted Google Maps link is kept as a link only; its location just moves the desk's map view.
   Google place IDs may be stored. Google results (Places search) only move the view; the person clicks to place the pin.

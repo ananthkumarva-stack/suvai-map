@@ -2,7 +2,7 @@
 import { mkdir, readFile, rename, writeFile, copyFile } from 'node:fs/promises'
 import path from 'node:path'
 
-const EMPTY = { playlistUrl: '', lastSync: null, usage: { day: '', gemini: 0 }, videos: {}, places: {} }
+const EMPTY = { playlistUrl: '', autoPost: true, lastSync: null, usage: { day: '', gemini: 0 }, videos: {}, places: {} }
 
 export async function openStore(dir) {
   await mkdir(dir, { recursive: true })

@@ -72,14 +72,16 @@ function show(id, push = true) {
     h('h2', {}, mark(p.diet), h('span', {}, p.name)),
     h('p', { class: 'where' }, p.address || [p.area, p.city].filter((x, i, a) => x && a.indexOf(x) === i).join(', ')),
     h('div', { class: 'acts' },
-      h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}` }, 'Directions'),
+      h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.approx ? encodeURIComponent([p.name, p.address || p.area, p.city].filter(Boolean).join(', ')) : `${p.lat},${p.lng}`}` }, 'Directions'),
       !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&${new URLSearchParams({ query: [p.name, p.area, p.city].filter(Boolean).join(', '), ...(p.googlePlaceId && { query_place_id: p.googlePlaceId }) })}` }, p.mapsUrl || p.googlePlaceId ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
+    p.approx && h('p', { class: 'warn' }, 'The pin shows the street or area, not the exact shop.', p.mapsUrl ? ' Use "Open on Google Maps" to find it.' : p.phone ? ' Call for directions.' : ''),
+    p.auto && h('p', { class: 'note' }, 'These details were read from the video automatically and may have changed.'),
     h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
       fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),
       fact('Cuisine', p.cuisine), fact('Food', DIET[p.diet]), fact('Hours', p.hours),
       fact('Phone', p.phone && h('a', { href: 'tel:' + p.phone.replace(/[^\d+]/g, '') }, p.phone)), fact('Website', p.website && h('a', { href: p.website, target: '_blank', rel: 'noopener' }, new URL(p.website).hostname))),
     p.notes && h('p', { class: 'verdict' }, p.notes),
-    p.hygiene?.length > 0 && h('section', { class: 'clean' }, h('h3', {}, 'Cleanliness we checked'), h('ul', {}, p.hygiene.map((x) => h('li', {}, HYGIENE[x])))),
+    p.hygiene?.length > 0 && h('section', { class: 'clean' }, h('h3', {}, p.auto ? 'Cleanliness seen in the video' : 'Cleanliness we checked'), h('ul', {}, p.hygiene.map((x) => h('li', {}, HYGIENE[x])))),
     ...p.reviews.map((r) => review(r)))
   $('listing').hidden = true; $('detail').hidden = false
   $('scroll').scrollTop = 0

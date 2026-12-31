@@ -4,12 +4,15 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore } from './store.js'
+import { Oops } from './oops.js'
 import { playlistId, videoId, readPlaylist, readVideo, videosById } from './youtube.js'
 import { analyse } from './analyse.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
-import { resolveMapsLink } from './gmaps.js'
+import { linkInDescription, resolveMapsLink } from './gmaps.js'
+import { makeLocator } from './locate.js'
+import { holdReason, sameEatery } from './autopost.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff' }
@@ -18,10 +21,12 @@ const CSP = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap
 const G = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com https://*.googleusercontent.com'
 const CSP_GOOGLE = `default-src 'self'; script-src 'self' ${G} 'unsafe-eval' blob:; img-src 'self' data: blob: https://i.ytimg.com https://tile.openstreetmap.org ${G}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' ${G} data: blob:; worker-src blob:; frame-src https://www.youtube-nocookie.com https://*.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
 
-class Oops extends Error { constructor(status, message) { super(message); this.status = status } }
+// Raise when the questions put to Gemini change in a way autopost.js relies on.
+const DRAFT_VERSION = 2
+const MAX_TRIES = 3
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 
-export async function createApp({ env = process.env, fetch = globalThis.fetch, geminiWaits, dataDir = env.DATA_DIR || path.join(ROOT, 'data'), log = console.log } = {}) {
+export async function createApp({ env = process.env, fetch = globalThis.fetch, geminiWaits, geoGap, dataDir = env.DATA_DIR || path.join(ROOT, 'data'), log = console.log } = {}) {
   const store = await openStore(dataDir)
   const { data } = store
   const secret = randomBytes(32) // signing in again after a restart is fine
@@ -29,6 +34,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   // gemini-3.7-flash was a wrong default in the first .env.example: there is no such model.
   const model = [undefined, '', 'gemini-3.7-flash'].includes(env.GEMINI_MODEL) ? 'gemini-3.8-flash' : env.GEMINI_MODEL
   const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model } : null
+  const { geocode, locate } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
   const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 10)
   if (env.PLAYLIST_URL && !data.playlistUrl) data.playlistUrl = env.PLAYLIST_URL
 
@@ -54,11 +60,22 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     try {
       v.drafts = (await analyse(fetch, gemini, v, geminiWaits)).map(cleanDraft)
       v.error = ''
+      v.tries = 0
+      v.draftedBy = DRAFT_VERSION
     } catch (e) {
       v.error = e.message
       if (e.busy) data.usage.gemini-- // a busy server does not use up the day's limit
+      else v.tries = (v.tries || 0) + 1
     }
     await store.save()
+  }
+
+  // Read from the description each time, so drafts made earlier get their link too.
+  function withLink(v, d) {
+    if (d.mapsUrl) return d
+    const others = v.drafts.filter((x) => x !== d).map((x) => x.name)
+    for (const p of Object.values(data.places)) if (p.reviews.some((r) => r.videoId === v.id)) others.push(p.name)
+    return { ...d, mapsUrl: linkInDescription(v.description, d.name, others, !others.length) }
   }
 
   let running = null
@@ -93,56 +110,57 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     return data.lastSync
   }
 
-  let drafting = false
+  // ---- from playlist to map without the desk ----
+  // Each waiting video is watched, then every place that passes the checks in autopost.js goes on the map.
+  // Anything doubtful stays on the desk with the reason in draft.hold.
+  let drafting = false, again = false
   async function draftWaiting() {
-    if (drafting) return
+    if (drafting) { again = true; return } // a video added meanwhile gets its turn right after
     drafting = true
     try {
-      for (const v of Object.values(data.videos)) if (v.status === 'new' && !v.gone && !v.drafts && !v.error) await draft(v)
-    } catch (e) { log('drafts paused:', e.message) } finally { drafting = false }
+      let limit = false
+      for (const v of Object.values(data.videos)) {
+        if (v.status !== 'new' || v.gone) continue
+        // Drafts from before automatic posting lack the answers its checks need, so those videos are watched again.
+        const stale = data.autoPost && !v.noAuto && v.drafts?.length && v.draftedBy !== DRAFT_VERSION
+        if (!limit && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).catch((e) => { limit = true; log('drafts paused:', e.message) })
+        await postConfident(v).catch((e) => log('automatic posting will be tried again:', v.id, e.message))
+      }
+    } finally { drafting = false }
+    if (again) { again = false; await draftWaiting() }
   }
 
-  // ---- address search (OpenStreetMap). Only the review desk uses it, one request a second. ----
-  const geoCache = new Map()
-  let geoNext = 0
-  // Indian street addresses are often missing from OpenStreetMap, so drop the most exact parts until something is found.
-  // A PIN code keeps the search in the right area: "Gandhi Road" alone is in every town.
-  async function geocode(q) {
-    q = q.trim().slice(0, 200)
-    if (q.length < 3) throw new Oops(400, 'Type at least three letters')
-    const PIN = /\b(\d{3})\s?(\d{3})\b/
-    const pin = q.match(PIN)?.slice(1).join('') || ''
-    // "Opposite St. Martin's Hospital" is found as "St. Martin's Hospital". The PIN code and the state only get in the way.
-    const parts = q.split(',').map((x) => x.replace(PIN, '').trim().replace(/^(?:opp(?:osite)?\.?|near|behind|beside|next to|nr\.?)\s+/i, '').trim())
-      .filter((x) => x && !/^(?:india|tamil ?nadu|tn)$/i.test(x))
-    // Most exact first: each part with each wider area after it ("Gandhi Road, West Tambaram"), then the town, then the PIN code.
-    const tries = [q]
-    for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) tries.push(`${parts[i]}, ${parts[j]}`)
-    if (parts.length > 1) tries.push(parts.at(-1))
-    if (pin) tries.push(pin)
-    const elsewhere = (label) => pin && (label.match(/\b\d{6}\b/g) || []).some((x) => x !== pin)
-    const seen = new Set()
-    for (const [i, t] of tries.entries()) {
-      if (seen.has(t)) continue
-      if (seen.size >= 8 && t !== pin) continue
-      seen.add(t)
-      const out = (await geocodeOnce(t)).filter((x) => !elsewhere(x.label))
-      if (out.length) return i ? out.map((x) => ({ ...x, near: true, label: `Near ${t.split(',')[0]}: ${x.label}` })) : out
+  async function postConfident(v) {
+    const allowed = () => data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && v.draftedBy === DRAFT_VERSION
+    if (!allowed() || !v.drafts?.length) return
+    for (const d of [...v.drafts]) {
+      if (d.hold) continue
+      let hold = holdReason(d), at = null
+      if (!hold) {
+        at = await locate(d) // throws when the search is down: tried again at the next check
+        if (at.hold) hold = at.hold
+      }
+      // The desk may have been used while the address was looked up.
+      if (!allowed() || !v.drafts.includes(d)) return
+      if (!hold) {
+        const twin = sameEatery(d, at, Object.values(data.places))
+        if (twin.maybe) hold = `This may be the same place as ${twin.maybe.name}, ${twin.maybe.city}, which is already on the map`
+        else if (twin.same) {
+          // Never replace a review that is already there for this video: a person may have edited it.
+          if (!twin.same.reviews.some((r) => r.videoId === v.id)) twin.same.reviews.push({ videoId: v.id, ...cleanReview(d) })
+        } else {
+          const p = { id: randomUUID(), ...cleanPlace({ ...withLink(v, d), lat: at.lat, lng: at.lng }), auto: true, approx: at.approx, reviews: [{ videoId: v.id, ...cleanReview(d) }] }
+          data.places[p.id] = p
+          log('posted automatically:', p.name, p.city)
+        }
+      }
+      if (hold) d.hold = hold
+      else {
+        v.drafts.splice(v.drafts.indexOf(d), 1)
+        if (!v.drafts.length) v.status = 'done'
+      }
+      await store.save()
     }
-    return []
-  }
-  async function geocodeOnce(q) {
-    if (geoCache.has(q)) return geoCache.get(q)
-    const wait = Math.max(0, geoNext - Date.now())
-    geoNext = Date.now() + wait + 1100
-    await new Promise((r) => setTimeout(r, wait))
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?${new URLSearchParams({ q, format: 'jsonv2', limit: 6, countrycodes: 'in', 'accept-language': 'en' })}`,
-      { headers: { 'user-agent': `suvai-map/0.1 (${env.CONTACT_EMAIL || 'self-hosted'})` }, signal: AbortSignal.timeout(15000) })
-    if (!r.ok) throw new Oops(502, 'Address search is not answering. Click the map to place the pin instead')
-    const out = (await r.json()).map((x) => ({ label: x.display_name, lat: Number(x.lat), lng: Number(x.lon) }))
-    if (geoCache.size > 500) geoCache.clear()
-    geoCache.set(q, out)
-    return out
   }
 
   // ---- what visitors see ----
@@ -183,10 +201,10 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     return p
   }
   const deskState = () => ({
-    playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini),
+    autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini),
     // Without a Gemini draft, start the form from what the title and description say.
     videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
-      .map((v) => (v.drafts?.length || v.status !== 'new' ? v : { ...v, hint: guess(v) })),
+      .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v : { ...v, hint: guess(v) })),
     places: Object.values(data.places),
   })
 
@@ -201,6 +219,12 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       return sync()
     },
     'POST sync': () => sync(),
+    'POST autopost': async (b) => {
+      data.autoPost = b.on === true
+      await store.save()
+      if (gemini && data.autoPost) void draftWaiting()
+      return { autoPost: data.autoPost }
+    },
     'POST videos': async (b) => {
       const id = videoId(b.url) || fail(400, 'That is not a YouTube video link')
       const v = await readVideo(fetch, ytKey, id).catch((e) => fail(502, e.message))
@@ -214,10 +238,11 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       if (video(id).status === 'done') fail(409, 'This video is on the map. Remove it there first')
       video(id).status = 'skipped'; await store.save(); return {}
     },
-    'POST videos/:id/restore': async (_, id) => { if (video(id).status === 'skipped') video(id).status = 'new'; await store.save(); return {} },
+    'POST videos/:id/restore': async (_, id) => { if (video(id).status === 'skipped') Object.assign(video(id), { status: 'new', noAuto: true }); await store.save(); return {} },
     // One video can cover several restaurants, and one restaurant can be in several videos.
     'POST videos/:id/approve': async (b, id) => {
       const v = video(id)
+      if (v.status === 'done') fail(409, 'This video is already on the map. Reload the desk')
       const review = { videoId: id, ...cleanReview(b.review) }
       let p
       if (b.placeId) {
@@ -239,12 +264,14 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       await store.save()
       return p
     },
-    'PUT places/:id': async (b, id) => { Object.assign(place(id), checkedPlace(b)); await store.save(); return place(id) },
+    'PUT places/:id': async (b, id) => { Object.assign(place(id), checkedPlace(b), { auto: false, approx: false }); await store.save(); return place(id) },
     'DELETE places/:id': async (_, id) => {
       const gone = place(id)
       delete data.places[id]
       for (const { videoId: vid } of gone.reviews) {
         const used = Object.values(data.places).some((p) => p.reviews.some((r) => r.videoId === vid))
+        // A person took it off, so it must not come back by itself.
+        if (data.videos[vid]) data.videos[vid].noAuto = true
         if (!used && data.videos[vid]) data.videos[vid].status = 'new'
       }
       await store.save()

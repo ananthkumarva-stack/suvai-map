@@ -7,7 +7,7 @@ import { createApp } from '../src/server.js'
 import { playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
 import { guess } from '../src/guess.js'
-import { isMapsLink, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
+import { isMapsLink, linkInDescription, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
 
 const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
 const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
@@ -70,6 +70,26 @@ test('reads Google Maps links, short ones too, and nothing else', async () => {
   await assert.rejects(resolveMapsLink(fetch, 'https://evil.test/x'), /not a Google Maps link/)
   assert.equal(cleanPlace({ mapsUrl: 'https://evil.test/maps' }).mapsUrl, '')
   assert.equal(cleanPlace({ mapsUrl: 'https://maps.app.goo.gl/abc' }).mapsUrl, 'https://maps.app.goo.gl/abc')
+})
+
+test('takes the Google Maps link from the description, for the right place', async () => {
+  const one = 'https://maps.app.goo.gl/Tzmx2isPMGWYfCZL8', two = 'https://maps.app.goo.gl/two'
+  const desc = `Sri Kumaran Mess\nPhone: 093601 35886\nLocation : ${one}\n\nhttps://www.youtube.com/c/x`
+  assert.equal(linkInDescription(desc, 'Kumaran', [], true), one)
+  assert.equal(linkInDescription(`(${one}).`, '', [], true), one)
+  const both = `1. Sri Kumaran Mess\n${one}\n2. Amma Kadai\n${two}`
+  assert.deepEqual([['Sri Kumaran Mess', 'Amma Kadai'], ['Amma Kadai', 'Sri Kumaran Mess'], ['Other', 'Amma Kadai']].map(([n, o]) => linkInDescription(both, n, [o])), [one, two, ''])
+  assert.equal(linkInDescription(both, 'Sri Kumaran Mess', [], true), one)
+  assert.equal(linkInDescription(`${one}\nSri Kumaran Mess\n${two}\nAmma Kadai`, 'Sri Kumaran Mess', ['Amma Kadai']), '') // links above the names: cannot tell
+  assert.equal(linkInDescription(desc, 'Amma Kadai', ['Sri Kumaran Mess']), '')
+  assert.equal(linkInDescription('no link', 'x', [], true), '')
+  // A draft made before this existed shows the link on the desk without being watched again.
+  const t = await start({ fetch: async () => reply('') })
+  try {
+    t.app.store.data.videos[A] = { id: A, status: 'new', source: 'playlist', description: desc, drafts: [{ name: 'Sri Kumaran Mess', mapsUrl: '' }] }
+    await t.login()
+    assert.equal((await t.call('GET', '/api/desk/state')).body.videos[0].drafts[0].mapsUrl, one)
+  } finally { t.stop() }
 })
 
 test('playlist to map, and back', async () => {
@@ -222,4 +242,120 @@ test('safe by default', async () => {
   assert.equal((await none.call('POST', '/api/desk/login', { password: '' })).status, 403); none.stop()
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-')); await writeFile(path.join(dir, 'suvai.json'), '{broken')
   await assert.rejects(createApp({ env: {}, dataDir: dir }), /Cannot read/)
+})
+
+// ---- automatic posting ----
+const TN = { 'ISO3166-2-lvl4': 'IN-TN' }
+const osm = (display_name, lat, lon, place_rank, category = 'place', type = 'x', address = TN) => ({ display_name, lat: String(lat), lon: String(lon), place_rank, category, type, address })
+const KUMBAKONAM = osm('Kumbakonam, Thanjavur, Tamil Nadu, India', 10.96, 79.38, 16)
+const good = { name: 'Santhi Tiffin Center', city: 'Kumbakonam', area: 'Big Street', address: '12, Big Street, Kumbakonam', kind: 'tiffin', mealPrice: 40, commercial: false, smallHomely: 'yes', nameFrom: 'sign', concern: '', verdict: 'Soft idlis', dishes: [{ name: 'Idli', price: 10, time: '0:30' }] }
+// answers: video id -> restaurants. map: search text -> results.
+async function auto({ videos, answers, map = {}, env = {} }) {
+  const asked = [], state = { videos, answers, map, down: false }
+  const fetch = async (u, o) => {
+    u = String(u)
+    if (u.includes('generativelanguage')) {
+      const id = JSON.parse(o.body).contents[0].parts[0].fileData.fileUri.slice(-11); asked.push(id)
+      return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: state.answers[id] }) }] } }] })
+    }
+    if (u.includes('nominatim')) return state.down ? reply({}, false) : reply(state.map[new URL(u).searchParams.get('q')] || [])
+    return reply(state.videos.map((id) => entry(id, id)).join(''))
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {} })
+  const settle = async () => { await app.sync(); await new Promise((r) => setTimeout(r, 120)) }
+  return { app, state, asked, settle, data: app.store.data, places: () => Object.values(app.store.data.places) }
+}
+const MAP = { 'Kumbakonam, Tamil Nadu': [KUMBAKONAM], 'Big Street, Kumbakonam': [osm('Big Street, Kumbakonam, 612001', 10.961, 79.381, 26, 'highway')] }
+
+test('a playlist video goes on the map by itself, with an approximate pin when only the street is known', async () => {
+  const t = await auto({ videos: [A], answers: { [A]: [good] }, map: MAP })
+  await t.settle()
+  const [p] = t.places()
+  assert.deepEqual([p.name, p.lat, p.approx, p.auto, p.reviews[0].dishes[0].at, t.data.videos[A].status], ['Santhi Tiffin Center', 10.961, true, true, 30, 'done'])
+  await t.settle()
+  assert.deepEqual([t.places().length, t.asked.length], [1, 1])
+  const shop = await auto({ videos: [A], answers: { [A]: [good] }, map: { ...MAP, 'Santhi Tiffin Center, Kumbakonam': [osm('Santhi Tiffin Center, Big Street', 10.9612, 79.3811, 30, 'amenity')] } })
+  await shop.settle()
+  assert.deepEqual([shop.places()[0].lat, shop.places()[0].approx], [10.9612, false])
+})
+
+test('doubtful places wait on the desk with the reason', async () => {
+  const cases = [
+    [{ commercial: true }, /commercial/], [{ smallHomely: 'unclear' }, /Not clear/], [{ nameFrom: 'unsure' }, /name/], [{ name: '' }, /name/],
+    [{ concern: 'flies on food' }, /flies/], [{ mealPrice: 450 }, /450/], [{ city: '' }, /town/], [{ city: 'Atlantis' }, /Could not find Atlantis/],
+    [{ address: '', area: '' }, /Only the town/], [{ address: 'Unknown Lane', area: '' }, /street or area/],
+  ]
+  for (const [change, why] of cases) {
+    const t = await auto({ videos: [A], answers: { [A]: [{ ...good, ...change }] }, map: MAP })
+    await t.settle()
+    assert.equal(t.places().length, 0); assert.equal(t.data.videos[A].status, 'new'); assert.match(t.data.videos[A].drafts[0].hold, why)
+  }
+})
+
+test('the location must be one spot in the right town and state', async () => {
+  const street = (...x) => ({ ...MAP, 'Big Street, Kumbakonam': x })
+  const at = (lat, lng, address) => osm('Big Street', lat, lng, 26, 'highway', 'x', address)
+  for (const [map, why] of [
+    [street(at(13.08, 80.27)), /street or area/], [street(at(10.96, 79.38), at(10.99, 79.41)), /street or area/], [street(at(10.96, 79.38, { 'ISO3166-2-lvl4': 'IN-KL' })), /street or area/],
+    [{ 'Kumbakonam, Tamil Nadu': [osm('Kumbakonam', 10.96, 79.38, 19), osm('Kumbakonam', 9.1, 77.5, 19)] }, /more than one/],
+  ]) {
+    const t = await auto({ videos: [A], answers: { [A]: [good] }, map })
+    await t.settle()
+    assert.equal(t.places().length, 0); assert.match(t.data.videos[A].drafts[0].hold, why)
+  }
+  const hamlet = await auto({ videos: [A], answers: { [A]: [good] }, map: { ...MAP, 'Kumbakonam, Tamil Nadu': [KUMBAKONAM, osm('Kumbakonam', 9.1, 77.5, 20)] } })
+  await hamlet.settle(); assert.equal(hamlet.places().length, 1)
+  // The suburb wins over a highway named after it. Another shop named after the street does not count.
+  const suburb = await auto({ videos: [A], answers: { [A]: [good] }, map: street(at(10.9, 79.3), osm('Big Street, Kumbakonam', 10.97, 79.39, 19)) })
+  await suburb.settle(); assert.equal(suburb.places()[0].lat, 10.97)
+  const shop = await auto({ videos: [A], answers: { [A]: [good] }, map: street(osm('Big Street Textiles', 10.97, 79.39, 30, 'shop')) })
+  await shop.settle(); assert.match(shop.data.videos[A].drafts[0].hold, /street or area/)
+  // A shop with the same name elsewhere in town is not this one.
+  const other = await auto({ videos: [A], answers: { [A]: [good] }, map: { ...MAP, 'Santhi Tiffin Center, Kumbakonam': [osm('Santhi Tiffin Center, Station Road', 11.03, 79.45, 30, 'amenity')] } })
+  await other.settle(); assert.deepEqual([other.places()[0].lat, other.places()[0].approx], [10.961, true])
+})
+
+test('a second video joins the same place, and a look-alike waits', async () => {
+  const t = await auto({ videos: [A, B], answers: { [A]: [good], [B]: [{ ...good, name: 'Sri Santhi Tiffin Centre' }] }, map: MAP })
+  await t.settle()
+  assert.deepEqual([t.places().length, t.places()[0].reviews.map((r) => r.videoId)], [1, [A, B]])
+  const u = await auto({ videos: [A, B], answers: { [A]: [good], [B]: [{ ...good, name: 'Shanthi Tiffin Center' }] }, map: MAP })
+  await u.settle()
+  assert.equal(u.places().length, 1); assert.match(u.data.videos[B].drafts[0].hold, /same place/)
+})
+
+test('one video with a clear and a doubtful place posts only the clear one', async () => {
+  const t = await auto({ videos: [A], answers: { [A]: [good, { ...good, name: 'Grand Palace', commercial: true }] }, map: MAP })
+  await t.settle()
+  assert.deepEqual([t.places().map((p) => p.name), t.data.videos[A].status, t.data.videos[A].drafts.map((d) => d.name)], [['Santhi Tiffin Center'], 'new', ['Grand Palace']])
+})
+
+test('automatic posting retries, respects the switch, and never brings back what a person removed', async () => {
+  const t = await auto({ videos: [A], answers: { [A]: [good] }, map: MAP })
+  t.state.down = true; await t.settle()
+  assert.equal(t.places().length, 0); assert.equal(t.data.videos[A].drafts[0].hold, undefined)
+  t.state.down = false; t.data.autoPost = false; await t.settle()
+  assert.equal(t.places().length, 0)
+  t.data.autoPost = true; await t.settle()
+  assert.equal(t.places().length, 1)
+
+  await new Promise((r) => t.app.server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${t.app.server.address().port}/api/desk/`
+  const cookie = (await fetch(base + 'login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"password":"open sesame"}' })).headers.get('set-cookie').split(';')[0]
+  const send = (method, p, b = {}) => fetch(base + p, { method, headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(b) })
+  assert.equal((await fetch(base + 'autopost', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"on":false}' })).status, 401)
+  await send('DELETE', `places/${t.places()[0].id}`)
+  t.data.videos[A].drafts = null; await t.settle()
+  assert.deepEqual([t.places().length, t.data.videos[A].drafts.length], [0, 1])
+  assert.equal((await (await send('POST', 'autopost', { on: false })).json()).autoPost, false)
+  t.app.server.close()
+})
+
+test('drafts from before automatic posting are watched again, and edits by a person are kept', async () => {
+  const t = await auto({ videos: [A], answers: { [A]: [good] }, map: MAP })
+  t.data.videos[A] = { id: A, status: 'new', source: 'playlist', drafts: [{ name: 'Old' }], error: '' }
+  t.data.places.x = { ...cleanPlace({ ...good, lat: 10.961, lng: 79.381 }), id: 'x', reviews: [{ videoId: A, verdict: 'My own words', dishes: [] }] }
+  await t.settle()
+  assert.deepEqual([t.asked.length, t.places().length, t.places()[0].reviews.length, t.places()[0].reviews[0].verdict, t.data.videos[A].status], [1, 1, 1, 'My own words', 'done'])
 })

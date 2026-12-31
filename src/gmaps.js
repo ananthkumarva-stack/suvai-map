@@ -13,6 +13,26 @@ export function isMapsLink(input) {
   } catch { return false }
 }
 
+// The Google Maps link that a video's description gives for one of its places, or ''. A wrong link is worse than none.
+/** @param others names of the video's other places. @param only whether the video has just this one place */
+export function linkInDescription(description, name, others = [], only = false) {
+  const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
+  const links = []
+  let from = 0
+  for (const m of String(description || '').matchAll(/https?:\/\/[^\s<>"]+/g)) {
+    const url = m[0].replace(/[).,;\]]+$/, '')
+    if (!isMapsLink(url)) continue
+    links.push({ url, before: plain(description.slice(from, m.index)) })
+    from = m.index + m[0].length
+  }
+  if (new Set(links.map((l) => l.url)).size === 1 && only) return links[0].url
+  // With several places, a link belongs to the one named just above it.
+  const me = plain(name), rest = others.map(plain).filter(Boolean)
+  if (me.length < 3 || !links.length || ![me, ...rest].some((n) => links[0].before.includes(n))) return ''
+  const mine = links.filter((l) => l.before.includes(me) && !rest.some((n) => l.before.includes(n) && !me.includes(n)))
+  return mine.length === 1 ? mine[0].url : ''
+}
+
 const ok = (lat, lng) => Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)
 
 export function readMapsLink(input) {
