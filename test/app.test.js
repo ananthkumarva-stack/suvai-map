@@ -286,6 +286,14 @@ test('the location must be one spot in the right town and state', async () => {
   }
   const hamlet = await auto({ videos: [A], answers: { [A]: [good] }, map: { ...MAP, 'Kumbakonam, Tamil Nadu': [KUMBAKONAM, osm('Kumbakonam', 9.1, 77.5, 20)] } })
   await hamlet.settle(); assert.equal(hamlet.places().length, 1)
+  // The suburb wins over a highway named after it. Another shop named after the street does not count.
+  const suburb = await auto({ videos: [A], answers: { [A]: [good] }, map: street(at(10.9, 79.3), osm('Big Street, Kumbakonam', 10.97, 79.39, 19)) })
+  await suburb.settle(); assert.equal(suburb.places()[0].lat, 10.97)
+  const shop = await auto({ videos: [A], answers: { [A]: [good] }, map: street(osm('Big Street Textiles', 10.97, 79.39, 30, 'shop')) })
+  await shop.settle(); assert.match(shop.data.videos[A].drafts[0].hold, /street or area/)
+  // A shop with the same name elsewhere in town is not this one.
+  const other = await auto({ videos: [A], answers: { [A]: [good] }, map: { ...MAP, 'Santhi Tiffin Center, Kumbakonam': [osm('Santhi Tiffin Center, Station Road', 11.03, 79.45, 30, 'amenity')] } })
+  await other.settle(); assert.deepEqual([other.places()[0].lat, other.places()[0].approx], [10.961, true])
 })
 
 test('a second video joins the same place, and a look-alike waits', async () => {

@@ -65,7 +65,13 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
   async function locate({ name, area, address, city }) {
     const inState = (x) => ['IN-TN', 'IN-PY'].includes(x.state)
     // place_rank: up to 12 is a district or bigger, 13 to 18 a city or town, 19 and up is a village, suburb, street or building.
-    const centers = (await ask(`${city}, Tamil Nadu`)).filter((x) => inState(x) && x.rank >= 13 && ['place', 'boundary'].includes(x.category) && x.type !== 'postcode')
+    const towns = async (q) => {
+      const all = (await ask(q)).filter((x) => inState(x) && ['place', 'boundary'].includes(x.category) && x.type !== 'postcode')
+      const exact = all.filter((x) => x.rank >= 13)
+      return exact.length ? exact : all.filter((x) => x.rank === 12) // Tiruchirappalli is only there as a taluk
+    }
+    let centers = await towns(`${city}, Tamil Nadu`)
+    if (!centers.length) centers = await towns(city) // Puducherry
     const center = centers[0]
     if (!center) return { hold: `Could not find ${city} in Tamil Nadu on the map` }
     // The same village name can be in several districts. A town wins over a far-off hamlet that shares its name.
@@ -82,21 +88,26 @@ export function makeLocator({ fetch, contact, gap = 1100 }) {
       const got = words(x.label.split(',')[0])
       return ['amenity', 'shop', 'building', 'tourism'].includes(x.category) && want.every((w) => got.includes(w))
     })
-    if (shops.length) {
-      const shop = one(shops)
-      if (shop) return { lat: shop.lat, lng: shop.lng, approx: false }
-    }
-
     const door = /^(?:(?:door|shop|plot|old|new)\s*)?(?:no\b\.?)?\s*:?\s*\d[\w/-]*\s*/i
     const usable = (x) => x.length > 3 && x.toLowerCase() !== city.toLowerCase() && x.toLowerCase() !== name.toLowerCase()
     const parts = [...new Set([...split(address), ...split(area)].map((x) => x.replace(door, '').trim()).filter(usable))].slice(0, 5)
     const areas = split(area).filter(usable)
     // "Gandhi Road, West Tambaram, Chennai" before "Gandhi Road, Chennai".
     const tries = [...new Set([...parts.flatMap((x) => areas.filter((a) => a !== x).map((a) => `${x}, ${a}, ${city}`)), ...parts.map((x) => `${x}, ${city}`)])].slice(0, 8)
+    let spot = null
     for (const q of tries) {
-      const x = one(await search(q))
-      if (x) return { lat: x.lat, lng: x.lng, approx: true }
+      // Other shops are often named after an area they are not in.
+      const found = (await search(q)).filter((x) => x.category !== 'shop' && !/^(?:restaurant|cafe|fast_food|bar|pub)$/.test(x.type))
+      // The suburb itself beats a station or highway that carries its name.
+      const area = found.filter((x) => x.category === 'place' && x.label.toLowerCase().startsWith(q.split(',')[0].toLowerCase()))
+      spot = one(area.length ? area : found)
+      if (spot) break
     }
+    // Names like "Amma Mess" are everywhere, so a shop with the right name must also be in the right street or area.
+    const inArea = (x) => (spot && near([x.lat, x.lng], [spot.lat, spot.lng], 2)) || parts.some((w) => x.label.toLowerCase().includes(w.toLowerCase()))
+    const shop = one(shops.filter(inArea))
+    if (shop) return { lat: shop.lat, lng: shop.lng, approx: false }
+    if (spot) return { lat: spot.lat, lng: spot.lng, approx: true }
     // A village is small enough to be found by its name alone. A town is not.
     if (center.rank >= 19) return { lat: center.lat, lng: center.lng, approx: true }
     return { hold: parts.length ? `Could not find the street or area in ${city}. Place the pin by hand` : `Only the town (${city}) is known. Place the pin by hand` }
