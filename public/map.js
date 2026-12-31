@@ -74,7 +74,7 @@ function show(id, push = true) {
     h('div', { class: 'acts' },
       h('a', { class: 'btn', target: '_blank', rel: 'noopener', href: `https://www.google.com/maps/dir/?api=1&destination=${p.approx ? encodeURIComponent([p.name, p.address || p.area, p.city].filter(Boolean).join(', ')) : `${p.lat},${p.lng}`}` }, 'Directions'),
       !p.sample && h('a', { class: 'btn plain', target: '_blank', rel: 'noopener', href: p.mapsUrl || `https://www.google.com/maps/search/?api=1&${new URLSearchParams({ query: [p.name, p.area, p.city].filter(Boolean).join(', '), ...(p.googlePlaceId && { query_place_id: p.googlePlaceId }) })}` }, p.mapsUrl || p.googlePlaceId ? 'Open on Google Maps' : 'Hours and photos on Google Maps')),
-    p.approx && h('p', { class: 'warn' }, 'The pin shows the street or area, not the exact shop.', p.phone ? ' Call for directions.' : ''),
+    p.approx && h('p', { class: 'warn' }, 'The pin shows the street or area, not the exact shop.', p.mapsUrl ? ' Use "Open on Google Maps" to find it.' : p.phone ? ' Call for directions.' : ''),
     p.auto && h('p', { class: 'note' }, 'These details were read from the video automatically and may have changed.'),
     h('dl', { class: 'facts' }, fact('Type', KIND[p.kind]), fact('Meals', meals(p)), fact('One meal', rupees(p.mealPrice)),
       fact('Monthly plan', p.monthly && 'Yes, ask for the monthly rate'), fact('Parcel', p.parcel && 'Yes'),

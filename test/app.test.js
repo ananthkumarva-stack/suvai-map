@@ -7,7 +7,7 @@ import { createApp } from '../src/server.js'
 import { playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
 import { guess } from '../src/guess.js'
-import { isMapsLink, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
+import { isMapsLink, linkInDescription, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
 
 const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
 const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
@@ -70,6 +70,26 @@ test('reads Google Maps links, short ones too, and nothing else', async () => {
   await assert.rejects(resolveMapsLink(fetch, 'https://evil.test/x'), /not a Google Maps link/)
   assert.equal(cleanPlace({ mapsUrl: 'https://evil.test/maps' }).mapsUrl, '')
   assert.equal(cleanPlace({ mapsUrl: 'https://maps.app.goo.gl/abc' }).mapsUrl, 'https://maps.app.goo.gl/abc')
+})
+
+test('takes the Google Maps link from the description, for the right place', async () => {
+  const one = 'https://maps.app.goo.gl/Tzmx2isPMGWYfCZL8', two = 'https://maps.app.goo.gl/two'
+  const desc = `Sri Kumaran Mess\nPhone: 093601 35886\nLocation : ${one}\n\nhttps://www.youtube.com/c/x`
+  assert.equal(linkInDescription(desc, 'Kumaran', [], true), one)
+  assert.equal(linkInDescription(`(${one}).`, '', [], true), one)
+  const both = `1. Sri Kumaran Mess\n${one}\n2. Amma Kadai\n${two}`
+  assert.deepEqual([['Sri Kumaran Mess', 'Amma Kadai'], ['Amma Kadai', 'Sri Kumaran Mess'], ['Other', 'Amma Kadai']].map(([n, o]) => linkInDescription(both, n, [o])), [one, two, ''])
+  assert.equal(linkInDescription(both, 'Sri Kumaran Mess', [], true), one)
+  assert.equal(linkInDescription(`${one}\nSri Kumaran Mess\n${two}\nAmma Kadai`, 'Sri Kumaran Mess', ['Amma Kadai']), '') // links above the names: cannot tell
+  assert.equal(linkInDescription(desc, 'Amma Kadai', ['Sri Kumaran Mess']), '')
+  assert.equal(linkInDescription('no link', 'x', [], true), '')
+  // A draft made before this existed shows the link on the desk without being watched again.
+  const t = await start({ fetch: async () => reply('') })
+  try {
+    t.app.store.data.videos[A] = { id: A, status: 'new', source: 'playlist', description: desc, drafts: [{ name: 'Sri Kumaran Mess', mapsUrl: '' }] }
+    await t.login()
+    assert.equal((await t.call('GET', '/api/desk/state')).body.videos[0].drafts[0].mapsUrl, one)
+  } finally { t.stop() }
 })
 
 test('playlist to map, and back', async () => {

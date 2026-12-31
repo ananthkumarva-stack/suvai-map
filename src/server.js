@@ -10,7 +10,7 @@ import { analyse } from './analyse.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
-import { resolveMapsLink } from './gmaps.js'
+import { linkInDescription, resolveMapsLink } from './gmaps.js'
 import { makeLocator } from './locate.js'
 import { holdReason, sameEatery } from './autopost.js'
 
@@ -68,6 +68,14 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       else v.tries = (v.tries || 0) + 1
     }
     await store.save()
+  }
+
+  // Read from the description each time, so drafts made earlier get their link too.
+  function withLink(v, d) {
+    if (d.mapsUrl) return d
+    const others = v.drafts.filter((x) => x !== d).map((x) => x.name)
+    for (const p of Object.values(data.places)) if (p.reviews.some((r) => r.videoId === v.id)) others.push(p.name)
+    return { ...d, mapsUrl: linkInDescription(v.description, d.name, others, !others.length) }
   }
 
   let running = null
@@ -141,8 +149,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
           // Never replace a review that is already there for this video: a person may have edited it.
           if (!twin.same.reviews.some((r) => r.videoId === v.id)) twin.same.reviews.push({ videoId: v.id, ...cleanReview(d) })
         } else {
-          const link = v.drafts.length === 1 && !v.posted ? guess(v).mapsUrl : ''
-          const p = { id: randomUUID(), ...cleanPlace({ ...d, mapsUrl: d.mapsUrl || link, lat: at.lat, lng: at.lng }), auto: true, approx: at.approx, reviews: [{ videoId: v.id, ...cleanReview(d) }] }
+          const p = { id: randomUUID(), ...cleanPlace({ ...withLink(v, d), lat: at.lat, lng: at.lng }), auto: true, approx: at.approx, reviews: [{ videoId: v.id, ...cleanReview(d) }] }
           data.places[p.id] = p
           log('posted automatically:', p.name, p.city)
         }
@@ -150,7 +157,6 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       if (hold) d.hold = hold
       else {
         v.drafts.splice(v.drafts.indexOf(d), 1)
-        v.posted = true
         if (!v.drafts.length) v.status = 'done'
       }
       await store.save()
@@ -198,7 +204,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini),
     // Without a Gemini draft, start the form from what the title and description say.
     videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
-      .map((v) => (v.drafts?.length || v.status !== 'new' ? v : { ...v, hint: guess(v) })),
+      .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v : { ...v, hint: guess(v) })),
     places: Object.values(data.places),
   })
 
