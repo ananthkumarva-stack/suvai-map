@@ -111,7 +111,10 @@ addEventListener('popstate', () => (location.hash ? show(location.hash.slice(1),
 try {
   const r = await fetch('/api/places')
   if (!r.ok) throw new Error()
-  places = (await r.json()).places
+  const got = await r.json()
+  places = got.places
+  $('channels').replaceChildren(...(got.channels || []).map((c) => h('li', {}, h('a', { href: `https://www.youtube.com/channel/${encodeURIComponent(c.id)}`, target: '_blank', rel: 'noopener' }, c.title))))
+  $('thanks').hidden = !got.channels?.length
   $('sample').hidden = !places.some((p) => p.sample)
   fill('city', places.map((p) => p.city))
   form.kind.append(...Object.entries(KIND).filter(([k]) => places.some((p) => p.kind === k)).map(([k, t]) => h('option', { value: k }, t)))

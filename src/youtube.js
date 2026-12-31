@@ -23,6 +23,24 @@ export function videoId(input) {
   } catch { return null }
 }
 
+/** What to ask YouTube for, from a channel link, an @handle or a channel ID. */
+export function channelRef(input) {
+  let s = String(input || '').trim()
+  if (/^(www\.|m\.)?youtube\.com\//i.test(s)) s = 'https://' + s
+  if (/^https?:/i.test(s)) {
+    try {
+      const u = new URL(s)
+      if (!isYouTube(u) || u.hostname.endsWith('youtu.be')) return null
+      s = decodeURIComponent(u.pathname) // handles can be in Tamil
+    } catch { return null }
+    const user = s.match(/^\/user\/([\w.-]{1,60})(?:\/|$)/)
+    if (user) return { forUsername: user[1] }
+    s = s.match(/^\/(?:channel\/(UC[\w-]{22})|(@[^/]+))(?:\/|$)/)?.slice(1).find(Boolean) || ''
+  }
+  if (/^UC[\w-]{22}$/.test(s)) return { id: s }
+  return /^@[\p{L}\p{M}\p{N}._·-]{2,60}$/u.test(s) ? { forHandle: s } : null
+}
+
 const isYouTube = (u) => /^https?:$/.test(u.protocol) && /(^|\.)(youtube\.com|youtu\.be)$/.test(u.hostname)
 
 const decode = (s = '') => s
@@ -55,7 +73,7 @@ export async function videosById(fetch, key, ids) {
   for (let i = 0; i < ids.length; i += 50) {
     const r = await api(fetch, 'videos', { part: 'snippet', id: ids.slice(i, i + 50).join(','), key })
     for (const { id, snippet: s } of r.items || []) {
-      out.push({ id, title: s.title, channel: s.channelTitle, publishedAt: s.publishedAt, description: s.description || '' })
+      out.push({ id, title: s.title, channel: s.channelTitle, channelId: s.channelId || '', live: ['live', 'upcoming'].includes(s.liveBroadcastContent), publishedAt: s.publishedAt, description: s.description || '' })
     }
   }
   return out
@@ -77,6 +95,35 @@ export async function readPlaylist(fetch, key, id) {
     pageToken = r.nextPageToken
   } while (pageToken && ids.length < 5000)
   return { videos: await videosById(fetch, key, [...new Set(ids)]), complete: !pageToken }
+}
+
+const asChannel = ({ id, snippet: s, contentDetails: c }) => ({ id, title: s.title, uploads: c?.relatedPlaylists?.uploads || '' })
+export async function findChannel(fetch, key, ref) {
+  const r = await api(fetch, 'channels', { part: 'snippet,contentDetails', ...ref, key })
+  return r.items?.[0] ? asChannel(r.items[0]) : null
+}
+export async function channelsById(fetch, key, ids) {
+  const out = []
+  for (let i = 0; i < ids.length; i += 50) {
+    const r = await api(fetch, 'channels', { part: 'snippet,contentDetails', id: ids.slice(i, i + 50).join(','), maxResults: 50, key })
+    out.push(...(r.items || []).map(asChannel))
+  }
+  return out
+}
+
+/** A channel's public videos from a day (YYYY-MM-DD) on. */
+export async function readUploads(fetch, key, uploads, since) {
+  const ids = []
+  let pageToken = ''
+  do {
+    const r = await api(fetch, 'playlistItems', { part: 'contentDetails', playlistId: uploads, maxResults: 50, key, ...(pageToken && { pageToken }) })
+    const page = (r.items || []).map((x) => x.contentDetails)
+    const recent = page.filter((x) => !x.videoPublishedAt || x.videoPublishedAt >= since)
+    ids.push(...recent.map((x) => x.videoId))
+    // Newest first, so a page with only older videos means that the rest is older too.
+    pageToken = page.length && !recent.length ? '' : r.nextPageToken
+  } while (pageToken && ids.length < 5000)
+  return (await videosById(fetch, key, [...new Set(ids)])).filter((v) => !v.live && v.publishedAt >= since)
 }
 
 export async function readVideo(fetch, key, id) {

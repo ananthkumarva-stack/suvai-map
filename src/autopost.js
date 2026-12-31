@@ -4,11 +4,13 @@ import { near } from './locate.js'
 // Suvai Map is for cheap everyday meals. A dearer plate is probably not that.
 export const MAX_MEAL_PRICE = 200
 
+export const unfit = (d) => d.commercial || d.smallHomely === 'no'
+
 /** @returns {string} why a person should look at this draft, or '' */
 export function holdReason(d) {
   if (!d.name) return 'The name of the place is not clear'
   if (d.nameFrom === 'unsure') return 'Not certain of the name'
-  if (d.commercial || d.smallHomely === 'no') return 'Looks like a commercial restaurant, not a small homely eatery'
+  if (unfit(d)) return 'Looks like a commercial restaurant, not a small homely eatery'
   if (d.smallHomely !== 'yes') return 'Not clear that this is a small, homely eatery'
   if (d.concern) return `The video raises a concern: ${d.concern}`
   if (d.mealPrice > MAX_MEAL_PRICE) return `A meal costs ₹${d.mealPrice}, which is high for Suvai Map`

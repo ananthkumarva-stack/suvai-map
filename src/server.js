@@ -5,8 +5,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore } from './store.js'
 import { Oops } from './oops.js'
-import { playlistId, videoId, readPlaylist, readVideo, videosById } from './youtube.js'
-import { analyse } from './analyse.js'
+import { playlistId, videoId, readPlaylist, readVideo, videosById, channelRef, findChannel, channelsById, readUploads } from './youtube.js'
+import { analyse, sortVideos } from './analyse.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
@@ -14,6 +14,7 @@ import { linkInDescription, resolveMapsLink } from './gmaps.js'
 import { makeLocator } from './locate.js'
 import { makeGoogle } from './google.js'
 import { holdReason, sameEatery } from './autopost.js'
+import { SORT_BATCH, clearMiss, dateOnly, fromChannel, nextUp, reserved } from './channels.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff' }
@@ -41,11 +42,16 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 50)
   if (env.PLAYLIST_URL && !data.playlistUrl) data.playlistUrl = env.PLAYLIST_URL
 
-  // ---- playlist and drafts ----
+  // ---- playlist, channels and drafts ----
   function upsert(v, source) {
     const old = data.videos[v.id]
     data.videos[v.id] = { status: 'new', drafts: null, error: '', source, ...old, ...v, gone: false, fetchedAt: new Date().toISOString() }
     if (old && source === 'playlist') data.videos[v.id].source = 'playlist'
+    // Picked by the person after all, so it moves ahead of the channel's other videos.
+    if (old?.source === 'channel' && source !== 'channel') {
+      Object.assign(data.videos[v.id], { source })
+      if (old.skippedWhy) Object.assign(data.videos[v.id], { status: 'new', skippedWhy: '' })
+    }
     return !old
   }
 
@@ -54,22 +60,27 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     if (!busyDrafting.has(v.id)) busyDrafting.set(v.id, draftOnce(v).finally(() => busyDrafting.delete(v.id)))
     return busyDrafting.get(v.id)
   }
-  async function draftOnce(v) {
-    if (!gemini) throw new Oops(400, 'Add GEMINI_API_KEY to .env to fill details in automatically')
+  function usedToday() {
     const day = new Date().toISOString().slice(0, 10)
     if (data.usage.day !== day) data.usage = { day, gemini: 0 }
-    if (data.usage.gemini >= dailyLimit) throw new Oops(429, `Today's limit of ${dailyLimit} videos is used up. Raise GEMINI_DAILY_LIMIT or wait until tomorrow`)
+    return data.usage.gemini
+  }
+  async function draftOnce(v) {
+    if (!gemini) throw new Oops(400, 'Add GEMINI_API_KEY to .env to fill details in automatically')
+    if (usedToday() >= dailyLimit) throw new Oops(429, `Today's limit of ${dailyLimit} videos is used up. Raise GEMINI_DAILY_LIMIT or wait until tomorrow`)
     data.usage.gemini++
     try {
       v.drafts = (await analyse(fetch, gemini, v, geminiWaits)).map(cleanDraft)
       v.error = ''
-      v.tries = v.waits = 0
+      v.tries = v.waits = v.waitDays = 0
       v.draftedBy = DRAFT_VERSION
     } catch (e) {
       v.error = e.message
       if (e.busy) {
         data.usage.gemini-- // a busy server does not use up the day's limit
         v.waits = (v.waits || 0) + 1
+        const today = new Date().toISOString().slice(0, 10)
+        if (v.waitDay !== today) Object.assign(v, { waitDay: today, waitDays: (v.waitDays || 0) + 1 })
       } else v.tries = (v.tries || 0) + 1
       await store.save()
       return { daily: Boolean(e.daily) }
@@ -90,32 +101,102 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const sync = () => (running ||= doSync().finally(() => { running = null }))
   async function doSync() {
     const id = playlistId(data.playlistUrl)
-    if (!id) throw new Oops(400, 'Set a playlist link first')
+    if (!id && !Object.keys(data.channels).length) throw new Oops(400, 'Set a playlist link or add a channel first')
     let added = 0
+    const fresh = await readChannels() // first, so that a playlist problem does not hold them up
     try {
-      const { videos, complete } = await readPlaylist(fetch, ytKey, id)
+      const { videos, complete } = id ? await readPlaylist(fetch, ytKey, id) : { videos: [], complete: false }
       for (const v of videos) if (upsert(v, 'playlist')) added++
       if (complete) {
         const seen = new Set(videos.map((v) => v.id))
         for (const v of Object.values(data.videos)) if (v.source === 'playlist' && !seen.has(v.id)) v.gone = true
       }
       // Videos added one by one must be refreshed too: YouTube asks for that within 30 days.
-      const singles = Object.values(data.videos).filter((v) => v.source === 'link').map((v) => v.id)
+      // So must a channel's videos that its list no longer shows, which also tells whether they still exist.
+      const singles = Object.values(data.videos).filter((v) => v.source === 'link' || (v.source === 'channel' && !fresh.has(v.id))).map((v) => v.id)
       if (ytKey && singles.length) {
         const found = await videosById(fetch, ytKey, singles)
-        found.forEach((v) => upsert(v, 'link'))
+        found.forEach((v) => { if (data.videos[v.id]) upsert(v, data.videos[v.id].source) })
         const ok = new Set(found.map((v) => v.id))
-        singles.forEach((s) => { if (!ok.has(s)) data.videos[s].gone = true })
+        singles.forEach((s) => { if (!ok.has(s) && data.videos[s]) data.videos[s].gone = true })
       }
       data.lastSync = { at: new Date().toISOString(), ok: true, added, message: '' }
     } catch (e) {
       data.lastSync = { at: new Date().toISOString(), ok: false, added, message: e.message }
       await store.save()
+      if (gemini && fresh.size) work = Promise.all([work, draftWaiting()])
       throw new Oops(502, e.message)
     }
     await store.save()
     if (gemini) work = Promise.all([work, draftWaiting()])
     return data.lastSync
+  }
+
+  /** Reads every followed channel. @returns the ids of all videos seen */
+  async function readChannels() {
+    const all = Object.values(data.channels), seen = new Set()
+    if (!all.length) return seen
+    if (!ytKey) { for (const c of all) c.error = 'Needs YOUTUBE_API_KEY in .env'; return seen }
+    try {
+      const now = await channelsById(fetch, ytKey, all.map((c) => c.id))
+      for (const c of all) {
+        const n = now.find((x) => x.id === c.id)
+        if (n) await readChannel(Object.assign(c, n), seen)
+        else c.error = 'YouTube no longer has this channel'
+      }
+    } catch (e) { for (const c of all) c.error = e.message }
+    return seen
+  }
+  async function readChannel(c, seen = new Set()) {
+    let added = 0
+    try {
+      const videos = await readUploads(fetch, ytKey, c.uploads, c.since)
+      if (data.channels[c.id] !== c) return 0 // removed meanwhile
+      for (const v of videos) {
+        // Videos in the playlist or added one by one stay under the person's own control.
+        const old = data.videos[v.id]
+        if ((old && old.source !== 'channel') || v.publishedAt < c.since) continue
+        if (upsert(v, 'channel')) added++
+        seen.add(v.id)
+      }
+      Object.assign(c, { error: '', checkedAt: new Date().toISOString() })
+    } catch (e) { c.error = e.message }
+    return added
+  }
+  const onMap = (id) => Object.values(data.places).some((p) => p.reviews.some((r) => r.videoId === id))
+  // Forgets a channel's videos that nobody decided about. Those on the map, and the person's own choices, stay.
+  function forget(channelId, olderThan = '9999') {
+    for (const v of Object.values(data.videos)) {
+      if (v.source !== 'channel' || v.channelId !== channelId || v.publishedAt >= olderThan || v.noAuto || onMap(v.id)) continue
+      if (v.status === 'new' || v.skippedWhy) delete data.videos[v.id]
+    }
+  }
+
+  // Sorts the newest channel videos that nobody looked at yet, by title and description only.
+  let sortError = ''
+  /** @returns {Promise<boolean>} false when Google cannot be asked now */
+  async function sortSome(first) {
+    const rest = Object.values(data.videos).filter((v) => v !== first && v.status === 'new' && !v.gone && !v.drafts && !v.fit && fromChannel(v))
+      .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
+    const some = [first, ...rest].slice(0, SORT_BATCH)
+    try {
+      const out = await sortVideos(fetch, gemini, some, geminiWaits)
+      some.forEach((v, i) => {
+        v.fit = out[i].fit
+        // The desk may have been used meanwhile.
+        if (v.fit === 'no' && v.status === 'new' && fromChannel(v) && !v.drafts) Object.assign(v, { status: 'skipped', skippedWhy: out[i].reason || 'Does not look like a small eatery' })
+      })
+      sortError = ''
+    } catch (e) {
+      sortError = e.message
+      if (e.busy) return false
+      // After a few failures they are watched without sorting, so that they are not stuck.
+      for (const v of some) if ((v.sortTries = (v.sortTries || 0) + 1) >= MAX_TRIES) v.fit = 'unsure'
+      await store.save()
+      return some.some((v) => v.fit)
+    }
+    await store.save()
+    return true
   }
 
   // ---- from playlist to map without the desk ----
@@ -127,14 +208,25 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     if (drafting) { again = true; return } // a video added meanwhile gets its turn right after
     drafting = true
     try {
-      let limit = false
+      let limit = false, sorting = true
+      const tried = new Set()
+      // Picked anew each time, so a video added to the playlist meanwhile goes before the rest of a channel.
       // Videos that Google turned away before go last, so one that never fits its limits cannot hold up the others.
-      for (const v of Object.values(data.videos).sort((a, b) => (a.waits || 0) - (b.waits || 0))) {
-        if (v.status !== 'new' || v.gone) continue
+      for (let v; (v = nextUp(Object.values(data.videos), tried));) {
+        const extra = fromChannel(v)
+        const full = limit || (extra && usedToday() >= dailyLimit - reserved(dailyLimit))
+        if (extra && !v.drafts && !v.fit) {
+          if (!full && sorting) { sorting = await sortSome(v); if (sorting) continue }
+          tried.add(v.id)
+          continue
+        }
+        tried.add(v.id)
         // Drafts from before automatic posting lack the answers its checks need, so those videos are watched again.
         const stale = data.autoPost && !v.noAuto && v.drafts?.length && v.draftedBy !== DRAFT_VERSION
-        if (!limit && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
+        if (!full && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
         await postConfident(v).catch((e) => log('automatic posting will be tried again:', v.id, e.message))
+        const miss = clearMiss(v)
+        if (miss) { Object.assign(v, onMap(v.id) ? { status: 'done' } : { status: 'skipped', skippedWhy: miss }); await store.save() }
       }
     } finally { drafting = false }
     if (again) { again = false; await draftWaiting() }
@@ -177,7 +269,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   }
 
   async function postConfident(v) {
-    const allowed = () => data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && v.draftedBy === DRAFT_VERSION
+    const allowed = () => data.videos[v.id] === v && data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && v.draftedBy === DRAFT_VERSION
     if (!allowed() || !v.drafts?.length) return
     for (const d of [...v.drafts]) {
       // Places that OpenStreetMap could not find get one more try once Google is set up.
@@ -222,6 +314,16 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     return real.length ? real : SAMPLE
   }
 
+  // The channels behind the map: those followed, and those of any other video on it.
+  function credits() {
+    const out = new Map(Object.values(data.channels).map((c) => [c.id, { id: c.id, title: c.title }]))
+    for (const p of Object.values(data.places)) for (const r of p.reviews) {
+      const v = data.videos[r.videoId]
+      if (v?.channelId && !v.gone && !out.has(v.channelId)) out.set(v.channelId, { id: v.channelId, title: v.channel })
+    }
+    return [...out.values()].sort((a, b) => a.title.localeCompare(b.title))
+  }
+
   // ---- sign-in ----
   const sign = (exp) => createHmac('sha256', secret).update(String(exp)).digest('hex')
   function signedIn(req) {
@@ -249,10 +351,16 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     return p
   }
   const deskState = () => ({
-    autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini), hasGoogle: Boolean(google), googleError,
+    autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini), hasGoogle: Boolean(google), googleError, sortError,
+    channels: Object.values(data.channels).sort((a, b) => a.title.localeCompare(b.title)).map((c) => {
+      const mine = Object.values(data.videos).filter((v) => v.channelId === c.id && !v.gone)
+      return { ...c, waiting: mine.filter((v) => v.status === 'new' && !v.drafts).length, skipped: mine.filter((v) => v.status === 'skipped').length, onMap: Object.values(data.places).filter((p) => p.reviews.some((r) => data.videos[r.videoId]?.channelId === c.id)).length }
+    }),
     // Without a Gemini draft, start the form from what the title and description say.
     videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
-      .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v : { ...v, hint: guess(v) })),
+      .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v
+        // queued: from a channel, and the app has not come to it yet
+        : { ...v, hint: guess(v), queued: fromChannel(v) && !v.drafts && (v.tries || 0) < MAX_TRIES })),
     places: Object.values(data.places),
   })
 
@@ -267,6 +375,31 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       return sync()
     },
     'POST sync': () => sync(),
+    // Adding a channel again changes its start date.
+    'POST channels': async (b) => {
+      if (!ytKey || !gemini) fail(400, 'Following a channel needs both YOUTUBE_API_KEY and GEMINI_API_KEY in .env')
+      const ref = channelRef(b.url) || fail(400, 'That is not a channel link. Open the channel on YouTube and copy its address, like https://www.youtube.com/@name')
+      const since = dateOnly(b.since) || fail(400, 'Choose the date to start from')
+      if (since > new Date().toISOString().slice(0, 10)) fail(400, 'The start date cannot be in the future')
+      const found = await findChannel(fetch, ytKey, ref).catch((e) => fail(502, e.message))
+      if (!found?.uploads) fail(404, 'YouTube does not know that channel. Check the link')
+      const known = Object.hasOwn(data.channels, found.id)
+      const c = known ? data.channels[found.id] : (data.channels[found.id] = { addedAt: new Date().toISOString() })
+      Object.assign(c, found, { since })
+      if (known) forget(c.id, since)
+      const added = await readChannel(c)
+      if (!known && c.error) { delete data.channels[c.id]; fail(502, c.error) }
+      await store.save()
+      work = Promise.all([work, draftWaiting()])
+      return { title: c.title, added, known, error: c.error }
+    },
+    'DELETE channels/:id': async (_, id) => {
+      if (!Object.hasOwn(data.channels, id)) fail(404, 'No such channel')
+      delete data.channels[id]
+      forget(id)
+      await store.save()
+      return {}
+    },
     'POST autopost': async (b) => {
       data.autoPost = b.on === true
       await store.save()
@@ -276,17 +409,19 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     'POST videos': async (b) => {
       const id = videoId(b.url) || fail(400, 'That is not a YouTube video link')
       const v = await readVideo(fetch, ytKey, id).catch((e) => fail(502, e.message))
-      if (!upsert(v, 'link')) return { already: true }
+      const old = data.videos[id]?.source
+      const added = upsert(v, 'link')
       await store.save()
+      if (!added && old !== 'channel') return { already: true }
       if (gemini) work = Promise.all([work, draftWaiting()])
       return { id }
     },
     'POST videos/:id/draft': async (_, id) => { await draft(video(id)); return video(id) },
     'POST videos/:id/skip': async (_, id) => {
       if (video(id).status === 'done') fail(409, 'This video is on the map. Remove it there first')
-      video(id).status = 'skipped'; await store.save(); return {}
+      Object.assign(video(id), { status: 'skipped', skippedWhy: '' }); await store.save(); return {}
     },
-    'POST videos/:id/restore': async (_, id) => { if (video(id).status === 'skipped') Object.assign(video(id), { status: 'new', noAuto: true }); await store.save(); return {} },
+    'POST videos/:id/restore': async (_, id) => { if (video(id).status === 'skipped') Object.assign(video(id), { status: 'new', noAuto: true, skippedWhy: '' }); await store.save(); return {} },
     // One video can cover several restaurants, and one restaurant can be in several videos.
     'POST videos/:id/approve': async (b, id) => {
       const v = video(id)
@@ -365,7 +500,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       const url = new URL(req.url, 'http://x')
       const p = url.pathname
       if (p === '/healthz') return json(200, { ok: true, version: env.APP_VERSION || 'dev' })
-      if (p === '/api/places' && req.method === 'GET') return json(200, { places: publicPlaces() })
+      if (p === '/api/places' && req.method === 'GET') return json(200, { places: publicPlaces(), channels: credits() })
       // A Maps JavaScript key is public by design: it is locked to this site's address in Google Cloud.
       if (p === '/api/config' && req.method === 'GET') return json(200, env.GOOGLE_MAPS_API_KEY ? { googleMapsKey: env.GOOGLE_MAPS_API_KEY, googleMapId: env.GOOGLE_MAP_ID || '' } : {})
       if (p === '/api/desk/login' && req.method === 'POST') return json(200, {}, { 'set-cookie': login((await body(req)).password) })
@@ -396,7 +531,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   app.server.listen(port, () => console.log(`Suvai map on http://localhost:${port}`))
   const tick = async () => {
     await app.upkeep().catch((e) => console.log('upkeep failed:', e.message))
-    if (playlistId(app.store.data.playlistUrl)) await app.sync().then((r) => console.log('synced', r), (e) => console.log('sync failed:', e.message))
+    if (playlistId(app.store.data.playlistUrl) || Object.keys(app.store.data.channels).length) await app.sync().then((r) => console.log('synced', r), (e) => console.log('sync failed:', e.message))
   }
   tick()
   setInterval(tick, Math.max(1, Number(process.env.SYNC_HOURS) || 3) * 3600e3)

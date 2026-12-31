@@ -2,10 +2,11 @@
 
 A map of small, homely, clean and low-cost eateries in Tamil Nadu (home kitchens, messes, idli shops,
 roadside stalls) where people can get their everyday breakfast, lunch and dinner without cooking at home.
-Places come from a YouTube playlist of food reviews, or are added by hand on the review desk.
+Places come from a YouTube playlist of food reviews and from YouTube channels that you follow, or are added by hand on the review desk.
 
 - **Map** (`/`): search and filter by city, meal, type of place, price of a meal, monthly plan, veg or non-veg, and reviewer.
-- **Review desk** (`/desk`): set the playlist, review new videos, add places by hand, place pins, and switch automatic posting on or off.
+  The YouTube channels behind the map are credited with links below the list of places.
+- **Review desk** (`/desk`): set the playlist, follow YouTube channels, review new videos, add places by hand, place pins, and switch automatic posting on or off.
 - **Automatic posting**: with a Gemini key, add a video to the playlist and the rest happens by itself: it is watched, its details
   are filled in, the location is looked up, and it goes on the map. See below for what waits on the desk instead.
 - **Auto-fill**: the same details fill in the desk's form for the videos that wait.
@@ -41,9 +42,9 @@ To undo a release, `git revert` the commit and push.
 
 | Setting | Without it |
 |---|---|
-| `YOUTUBE_API_KEY` | Reads the newest 15 playlist videos only, and can't tell when one is removed |
+| `YOUTUBE_API_KEY` | Reads the newest 15 playlist videos only, can't tell when one is removed, and can't follow channels |
 | `GOOGLE_PLACES_SERVER_KEY` | Automatic posting looks places up on OpenStreetMap only, which misses many small shops |
-| `GEMINI_API_KEY` | You type in the restaurant and dishes, and nothing is posted automatically |
+| `GEMINI_API_KEY` | You type in the restaurant and dishes, nothing is posted automatically, and channels can't be followed |
 
 ## What is posted automatically
 
@@ -59,6 +60,24 @@ If only the street or area is found, the public page says that the pin is approx
 the reason. A second video of a place that is already on the map is added to that place. A place you remove is not posted again.
 At most `GEMINI_DAILY_LIMIT` (50) videos are watched a day; the rest follow the next day. Google's free tier has its own daily limits, which can be
 lower (for example 8 hours of YouTube video). Videos over them wait and are tried again at the next checks.
+
+## Following YouTube channels
+
+On the desk, under "YouTube channels", paste a channel's link (`https://www.youtube.com/@name`), choose the date to start from, and press
+"Add channel". It needs both `YOUTUBE_API_KEY` and `GEMINI_API_KEY`. Then, at every check:
+
+1. New videos since that date are listed. Live streams are read once they have ended.
+2. Gemini reads only their titles and descriptions, 40 videos at a time. Clear misses, such as recipes, vlogs and big hotels, go to "Skipped" with the reason.
+   This does not count towards `GEMINI_DAILY_LIMIT`, but does count towards Google's own request limits.
+3. Likely videos are watched, newest first, and then those that the text says too little about. The rules above decide what is posted and what waits under "To review".
+4. A watched video with no eatery, or with only commercial restaurants, also goes to "Skipped".
+
+- **Order**: videos in your playlist, and ones added one by one, always go first. 10 of the 50 daily videos (a fifth of a limit below 50) are kept for them.
+  A channel with hundreds of videos can take days or weeks. What is left is under "From channels, waiting".
+- **A video skipped by mistake**: press "Bring back", and it is watched and waits on the desk for you. Or add it to your playlist to let it be posted automatically.
+- **Change the start date**: add the same channel again with the new date.
+- **Remove a channel**: its waiting videos go. Places on the map stay, and so does the credit for them.
+- Old links like `youtube.com/c/name` don't work. Open the channel and copy the address that has an `@`.
 
 ## Locations from Google
 

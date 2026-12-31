@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createApp } from '../src/server.js'
-import { playlistId, videoId, parseFeed } from '../src/youtube.js'
+import { channelRef, playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
 import { guess } from '../src/guess.js'
 import { isMapsLink, linkInDescription, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
@@ -469,4 +469,158 @@ test("videos wait for Google's daily limit and are never given up on", async () 
   await check(); assert.ok(v[B].drafts && v[C].drafts && !v[A].drafts)
   refuse = null; await check()
   assert.ok(v[A].drafts); assert.equal(v[A].error, '')
+})
+
+// ---- following channels ----
+const UC = 'UC' + 'x'.repeat(22), UP = 'UU' + 'x'.repeat(22)
+const vid = (n) => 'v' + String(n).padStart(10, '0')
+const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString()
+
+test('reads channel links, and refuses what is not one', () => {
+  for (const u of ['https://www.youtube.com/@Food.Tamil?si=x', 'youtube.com/@Food.Tamil/videos', '@Food.Tamil']) assert.deepEqual(channelRef(u), { forHandle: '@Food.Tamil' })
+  assert.deepEqual(channelRef('https://www.youtube.com/' + encodeURIComponent('@சுவை')), { forHandle: '@சுவை' })
+  assert.deepEqual(channelRef(`https://m.youtube.com/channel/${UC}/featured`), { id: UC })
+  assert.deepEqual(channelRef('https://www.youtube.com/user/abc'), { forUsername: 'abc' })
+  for (const u of ['', `https://youtube.com.evil.test/@abc`, `https://youtu.be/${A}`, `https://www.youtube.com/watch?v=${A}`, 'https://www.youtube.com/c/abc', 'https://www.youtube.com/%E0%A4%A', 'abc']) assert.equal(channelRef(u), null)
+})
+
+// uploads: [{ id, days, title }]. sort: title -> fit. answers: video id -> restaurants.
+async function channels({ uploads, sort = {}, answers = {}, env = {}, list = [] }) {
+  const s = { uploads, sort, answers, list, deleted: new Set(), watched: [], sorted: [], sortFails: null, watchFails: null, playlistDown: false }
+  const all = () => [...s.uploads, ...s.list].filter((v) => !s.deleted.has(v.id))
+  const fetch = async (u, o) => {
+    const url = new URL(u)
+    if (url.pathname.endsWith('/channels')) {
+      const by = url.searchParams.get('forHandle') || url.searchParams.get('id')
+      return reply({ items: by === '@food' || by.includes(UC) ? [{ id: UC, snippet: { title: 'Food Tamil' }, contentDetails: { relatedPlaylists: { uploads: UP } } }] : [] })
+    }
+    if (url.pathname.endsWith('/playlistItems')) {
+      if (url.searchParams.get('playlistId') !== UP) return s.playlistDown ? reply({}, false) : reply({ items: s.list.map((v) => ({ contentDetails: { videoId: v.id } })) })
+      const from = Number(url.searchParams.get('pageToken') || 0), rows = s.uploads.filter((v) => !s.deleted.has(v.id))
+      return reply({ items: rows.slice(from, from + 50).map((v) => ({ contentDetails: { videoId: v.id, videoPublishedAt: daysAgo(v.days) } })), ...(rows.length > from + 50 && { nextPageToken: String(from + 50) }) })
+    }
+    if (url.pathname.endsWith('/videos')) return reply({ items: url.searchParams.get('id').split(',').map((id) => all().find((v) => v.id === id)).filter(Boolean).map((v) => ({ id: v.id, snippet: { title: v.title, channelTitle: 'Food Tamil', channelId: UC, publishedAt: daysAgo(v.days), liveBroadcastContent: v.live || 'none' } })) })
+    if (u.includes('generativelanguage')) {
+      const parts = JSON.parse(o.body).contents[0].parts
+      if (parts[0].fileData) {
+        const id = parts[0].fileData.fileUri.slice(-11); s.watched.push(id); s.onWatch?.(id)
+        if (s.watchFails) return s.watchFails
+        return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: s.answers[id] || [] }) }] } }] })
+      }
+      if (s.sortFails) return s.sortFails
+      const rows = JSON.parse(parts[0].text.slice(parts[0].text.indexOf('\n\n[') + 2)); s.sorted.push(rows.length)
+      return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ videos: rows.filter((r) => s.sort[r.title] !== null).map((r) => ({ n: r.n, fit: s.sort[r.title] || 'yes', reason: 'Because' })) }) }] } }] })
+    }
+    return reply(MAP[url.searchParams.get('q')] || [])
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', YOUTUBE_API_KEY: 'k', ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {}, geminiWaits: { waits: [], wait: async () => {} } })
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  let cookie = ''
+  const call = async (method, p, b) => {
+    const r = await globalThis.fetch(base + p, { method, headers: { cookie, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(b || {}) })
+    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie
+    return { status: r.status, body: await r.json() }
+  }
+  await call('POST', '/api/desk/login', { password: 'open sesame' })
+  const add = async (since = daysAgo(365).slice(0, 10), url = '@food') => { const r = await call('POST', '/api/desk/channels', { url, since }); await app.idle(); return r }
+  return { s, app, call, add, v: app.store.data.videos, data: app.store.data, sync: async () => { await app.sync(); await app.idle() }, stop: () => app.server.close() }
+}
+
+test('a followed channel: sorts by title, watches likely videos, posts, skips clear misses, and is credited', async () => {
+  const t = await channels({
+    uploads: [{ id: A, days: 1, title: 'mess' }, { id: B, days: 2, title: 'recipe' }, { id: vid(1), days: 3, title: 'vlog' }, { id: vid(2), days: 4, title: 'palace' }, { id: vid(3), days: 5, title: 'doubt' }, { id: vid(4), days: 5, title: 'soon', live: 'upcoming' }, { id: vid(5), days: 500, title: 'old' }],
+    sort: { recipe: 'no', doubt: null }, answers: { [A]: [good], [vid(2)]: [{ ...good, name: 'Grand', commercial: true }], [vid(3)]: [{ ...good, name: 'Maybe Mess', smallHomely: 'unclear' }] },
+  })
+  try {
+    assert.deepEqual((await t.add()).body, { title: 'Food Tamil', added: 5, known: false, error: '' })
+    assert.deepEqual(t.s.watched, [A, vid(1), vid(2), vid(3)]) // newest first, the unsure one last, never the recipe
+    assert.deepEqual([A, B, vid(1), vid(2), vid(3)].map((id) => [t.v[id].status, t.v[id].skippedWhy]), [['done', undefined], ['skipped', 'Because'], ['skipped', 'No eatery found in the video'], ['skipped', 'Looks like a commercial restaurant, not a small homely eatery'], ['new', undefined]])
+    const pub = (await t.call('GET', '/api/places')).body
+    assert.deepEqual([pub.places.map((p) => p.name), pub.channels], [['Santhi Tiffin Center'], [{ id: UC, title: 'Food Tamil' }]])
+    const st = (await t.call('GET', '/api/desk/state')).body
+    assert.deepEqual([st.channels[0].onMap, st.channels[0].waiting, st.channels[0].skipped], [1, 0, 3])
+    await t.sync(); assert.equal(t.s.watched.length, 4) // nothing is watched twice
+    // Brought back by a person: watched, but it stays on the desk.
+    t.s.answers[B] = [good]; await t.call('POST', `/api/desk/videos/${B}/restore`); await t.sync()
+    assert.deepEqual([t.v[B].status, t.v[B].drafts.length], ['new', 1])
+    // A video that leaves YouTube leaves the map too.
+    t.s.deleted.add(A); await t.sync(); assert.equal(t.v[A].gone, true)
+  } finally { t.stop() }
+})
+
+test('the playlist goes first and keeps part of the day', async () => {
+  const P = 'ppppppppppp', Q = 'qqqqqqqqqqq'
+  const t = await channels({ uploads: Array.from({ length: 60 }, (_, i) => ({ id: vid(i), days: i + 1, title: 't' + i })), list: [{ id: P, days: 400, title: 'P' }], env: { GEMINI_DAILY_LIMIT: '5', PLAYLIST_URL: LIST } })
+  try {
+    // Added while the channel is being watched: it is next.
+    t.s.onWatch = (id) => { if (id === vid(0)) { t.v[Q] = { id: Q, status: 'new', source: 'link', drafts: null, publishedAt: '' } } }
+    await t.add()
+    assert.deepEqual(t.s.watched, [vid(0), Q, vid(1), vid(2)]); assert.deepEqual(t.s.sorted, [40]) // no more is sorted than needed
+    await t.sync()
+    assert.deepEqual(t.s.watched.slice(4), [P])
+    const { videos } = (await t.call('GET', '/api/desk/state')).body
+    assert.equal(videos.filter((v) => v.queued).length, 57)
+  } finally { t.stop() }
+})
+
+test("the person's playlist wins over the channel, for skipped videos too", async () => {
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], sort: { a: 'no' }, answers: { [A]: [good] }, env: { PLAYLIST_URL: LIST } })
+  try {
+    await t.add(); assert.equal(t.v[A].status, 'skipped')
+    t.s.list = [t.s.uploads[0]]; await t.sync()
+    assert.deepEqual([t.v[A].source, t.v[A].status], ['playlist', 'done'])
+    t.s.list = []; await t.sync(); await t.sync()
+    assert.equal(t.v[A].gone, true) // taken out by the person, so the channel does not bring it back
+  } finally { t.stop() }
+})
+
+test('changing the date and removing a channel forget only what nobody decided about', async () => {
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }, { id: B, days: 100, title: 'b' }, { id: vid(1), days: 101, title: 'c' }, { id: vid(2), days: 2, title: 'd' }], answers: { [A]: [good] }, env: { GEMINI_DAILY_LIMIT: '1' } })
+  try {
+    await t.add(); assert.equal(t.v[A].status, 'done')
+    await t.call('POST', `/api/desk/videos/${vid(1)}/skip`)
+    assert.equal((await t.add(daysAgo(30).slice(0, 10))).body.known, true)
+    assert.deepEqual(Object.keys(t.v).sort(), [A, vid(1), vid(2)].sort())
+    assert.equal((await t.call('DELETE', `/api/desk/channels/${UC}`)).status, 200)
+    assert.deepEqual(Object.keys(t.v).sort(), [A, vid(1)].sort())
+    const pub = (await t.call('GET', '/api/places')).body
+    assert.deepEqual([pub.places.length, pub.channels.length], [1, 1]) // still on the map, still credited
+    assert.equal((await t.call('DELETE', `/api/desk/channels/${UC}`)).status, 404)
+  } finally { t.stop() }
+})
+
+test('a channel removed while its video is being watched posts nothing', async () => {
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [good] } })
+  try {
+    let removal
+    t.s.onWatch = () => { removal = t.call('DELETE', `/api/desk/channels/${UC}`); delete t.data.channels[UC]; delete t.v[A] }
+    await t.add(); await removal
+    assert.deepEqual([Object.keys(t.data.places), Object.keys(t.v)], [[], []])
+  } finally { t.stop() }
+})
+
+test('channel problems are shown, and do not lose videos or stop the playlist', async () => {
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [good] }, env: { PLAYLIST_URL: LIST } })
+  try {
+    assert.equal((await t.add(undefined, 'https://www.youtube.com/@nobody')).status, 404)
+    assert.equal((await t.add(undefined, 'https://example.com/@food')).status, 400)
+    for (const since of ['', '2026-02-31', '2999-01-01']) assert.equal((await t.add(since)).status, 400)
+    assert.deepEqual(t.data.channels, {})
+    t.s.sortFails = { ok: false, status: 429, json: async () => ({ error: { message: 'per day' } }) }
+    await t.add(); await t.sync()
+    assert.deepEqual([t.v[A].status, t.s.watched.length], ['new', 0])
+    assert.match((await t.call('GET', '/api/desk/state')).body.sortError, /daily limit/)
+    // Errors that waiting does not cure: watched unsorted after three tries.
+    t.s.sortFails = { ok: false, status: 400, json: async () => ({ error: { message: 'bad' } }) }
+    await t.sync(); await t.sync(); assert.equal(t.s.watched.length, 0)
+    await t.sync(); assert.equal(t.v[A].status, 'done')
+    // The playlist being down does not hold up channels.
+    t.s.playlistDown = true; t.s.sortFails = null; t.s.uploads.unshift({ id: B, days: 0, title: 'b' })
+    await assert.rejects(t.app.sync()); await t.app.idle()
+    assert.equal(t.v[B].status, 'skipped')
+  } finally { t.stop() }
+  const none = await channels({ uploads: [], env: { YOUTUBE_API_KEY: '' } })
+  try { assert.match((await none.add()).body.error, /YOUTUBE_API_KEY/) } finally { none.stop() }
 })
