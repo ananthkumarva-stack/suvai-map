@@ -114,7 +114,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       throw new Oops(502, e.message)
     }
     await store.save()
-    if (gemini) void draftWaiting()
+    if (gemini) work = Promise.all([work, draftWaiting()])
     return data.lastSync
   }
 
@@ -122,6 +122,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   // Each waiting video is watched, then every place that passes the checks in autopost.js goes on the map.
   // Anything doubtful stays on the desk with the reason in draft.hold.
   let drafting = false, again = false
+  let work = Promise.resolve() // the round that is running, for tests to wait on
   async function draftWaiting() {
     if (drafting) { again = true; return } // a video added meanwhile gets its turn right after
     drafting = true
@@ -269,7 +270,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     'POST autopost': async (b) => {
       data.autoPost = b.on === true
       await store.save()
-      if (gemini && data.autoPost) void draftWaiting()
+      if (gemini && data.autoPost) work = Promise.all([work, draftWaiting()])
       return { autoPost: data.autoPost }
     },
     'POST videos': async (b) => {
@@ -277,7 +278,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       const v = await readVideo(fetch, ytKey, id).catch((e) => fail(502, e.message))
       if (!upsert(v, 'link')) return { already: true }
       await store.save()
-      if (gemini) void draftWaiting()
+      if (gemini) work = Promise.all([work, draftWaiting()])
       return { id }
     },
     'POST videos/:id/draft': async (_, id) => { await draft(video(id)); return video(id) },
@@ -386,7 +387,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       else res.end()
     }
   })
-  return { server, sync, store, upkeep }
+  return { server, sync, store, upkeep, idle: () => work }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

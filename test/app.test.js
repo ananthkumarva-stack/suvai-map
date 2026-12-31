@@ -153,7 +153,7 @@ test('Gemini drafts wait for approval and stop at the daily limit', async () => 
   const t = await start({ fetch, env: { GEMINI_API_KEY: 'k', GEMINI_DAILY_LIMIT: '1' } })
   try {
     await t.login(); await t.call('POST', '/api/desk/playlist', { url: LIST })
-    await new Promise((r) => setTimeout(r, 100))
+    await t.app.idle()
     assert.equal(asked, 1)
     const v = (await t.call('GET', '/api/desk/state')).body.videos.find((x) => x.drafts)
     assert.equal(v.drafts[0].dishes[0].at, 30)
@@ -263,7 +263,7 @@ async function auto({ videos, answers, map = {}, env = {} }) {
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
   const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {} })
-  const settle = async () => { await app.sync(); await new Promise((r) => setTimeout(r, 120)) }
+  const settle = async () => { await app.sync(); await app.idle() }
   return { app, state, asked, settle, data: app.store.data, places: () => Object.values(app.store.data.places) }
 }
 const MAP = { 'Kumbakonam, Tamil Nadu': [KUMBAKONAM], 'Big Street, Kumbakonam': [osm('Big Street, Kumbakonam, 612001', 10.961, 79.381, 26, 'highway')] }
@@ -384,7 +384,7 @@ async function withGoogle({ places, env = KEYS, draft = KUMARAN, map = TVM }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
   const make = (e) => createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ...e }, fetch, dataDir: dir, geoGap: 0, log() {} })
   const app = await make(env)
-  const settle = async (x = app) => { await x.upkeep(); await x.sync(); await new Promise((r) => setTimeout(r, 80)); return Object.values(x.store.data.places) }
+  const settle = async (x = app) => { await x.upkeep(); await x.sync(); await x.idle(); return Object.values(x.store.data.places) }
   return { g, app, make, settle, hold: (x = app) => x.store.data.videos[A].drafts?.[0]?.hold }
 }
 
@@ -459,7 +459,7 @@ test("videos wait for Google's daily limit and are never given up on", async () 
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
   const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST }, fetch, dataDir: dir, log() {}, geminiWaits: { waits: [1], wait: async () => {} } })
-  const check = async () => { asked.length = 0; await app.sync(); await new Promise((r) => setTimeout(r, 80)); return [...asked] }
+  const check = async () => { asked.length = 0; await app.sync(); await app.idle(); return [...asked] }
   const v = app.store.data.videos
   for (let i = 0; i < 5; i++) assert.equal((await check()).length, 2) // one try with each model, then stop until the next check
   assert.ok(Object.values(v).every((x) => !x.tries && x.status === 'new' && !x.drafts)); assert.equal(app.store.data.usage.gemini, 0)
