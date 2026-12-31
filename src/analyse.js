@@ -64,9 +64,11 @@ export async function analyse(fetch, { key, model }, video, { waits = [5000, 150
       try { return await once(fetch, key, m, video) } catch (e) {
         last = e
         if (!e.busy) throw e
+        if (e.daily) break // waiting a minute does not help; the other model has its own limit
       }
     }
   }
+  if (last.daily) throw Object.assign(new Error(`Google's daily limit is reached. This video waits and is tried again by itself. (${last.message})`), { busy: true, daily: true })
   throw Object.assign(new Error(`Google's AI is busy right now. Try again in a few minutes. (${last.message})`), { busy: true })
 }
 
@@ -84,7 +86,11 @@ async function once(fetch, key, model, video) {
     }),
   })
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw Object.assign(new Error(`Gemini could not read the video: ${j.error?.message || r.status}`), { busy: BUSY.includes(r.status) })
+  if (!r.ok) {
+    const quota = r.status === 429 || j.error?.status === 'RESOURCE_EXHAUSTED'
+    const daily = quota && /per ?day|daily/i.test(JSON.stringify(j.error || '')) // e.g. GenerateRequestsPerDayPerProjectPerModel-FreeTier
+    throw Object.assign(new Error(`Gemini could not read the video: ${j.error?.message || r.status}`), { busy: quota || BUSY.includes(r.status), daily })
+  }
   const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('')
   if (!text) throw new Error('Gemini returned nothing for this video')
   return JSON.parse(text).restaurants || []
