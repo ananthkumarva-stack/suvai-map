@@ -3,12 +3,16 @@
 let config
 export const mapConfig = () => (config ||= fetch('/api/config').then((r) => r.json()).catch(() => ({})))
 
+// After Google refuses the key, this browser tab uses OpenStreetMap for a minute, and the next reload after that asks
+// Google again. So a key that has been put right works without closing the tab.
+export const googleRefused = (at, now = Date.now()) => now - Number(at || 0) < 60000
+
 export async function makeMap(el, { center, zoom, businesses = false }) {
   const c = await mapConfig()
   // Google calls gm_authFailure when the key is wrong, not allowed on this address, or billing is off.
-  // Then this browser tab uses OpenStreetMap instead of a broken map.
-  window.gm_authFailure = () => { if (!sessionStorage.getItem('suvai-osm')) { sessionStorage.setItem('suvai-osm', '1'); location.reload() } }
-  if (c.googleMapsKey && !sessionStorage.getItem('suvai-osm')) {
+  // Then the page reloads with OpenStreetMap instead of a broken map.
+  window.gm_authFailure = () => { sessionStorage.setItem('suvai-osm', String(Date.now())); location.reload() }
+  if (c.googleMapsKey && !googleRefused(sessionStorage.getItem('suvai-osm'))) {
     try { return await googleMap(el, c, center, zoom, businesses) } catch (e) { console.warn('Google Maps did not load, using OpenStreetMap', e) }
   }
   return leafletMap(el, center, zoom)

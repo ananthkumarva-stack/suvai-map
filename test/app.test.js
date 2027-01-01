@@ -52,6 +52,15 @@ test('the desk is hidden from the public internet, and the map is not', async ()
   } finally { t.stop() }
 })
 
+test('Google Maps is asked again a minute after it refused the key', async () => {
+  const { googleRefused } = await import('../public/mapkit.js')
+  const now = Date.now()
+  assert.equal(googleRefused(null, now), false)
+  assert.equal(googleRefused(String(now), now + 5000), true)
+  assert.equal(googleRefused(String(now), now + 61000), false)
+  assert.equal(googleRefused('1', now), false)   // what older versions left in the tab
+})
+
 test('reads the public feed', () => {
   const [v] = parseFeed(`<feed>${entry(A, 'Tom &amp; Jerry &lt;b&gt;')}</feed>`)
   assert.deepEqual([v.id, v.title, v.channel, v.description], [A, 'Tom & Jerry <b>', 'Chan & Co', 'Hi'])
