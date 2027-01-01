@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { openStore } from './store.js'
 import { Oops } from './oops.js'
 import { playlistId, videoId, readPlaylist, readVideo, videosById, channelRef, findChannel, channelsById, readUploads } from './youtube.js'
-import { analyse, sortVideos } from './analyse.js'
+import { analyse, sortVideos, videoModels } from './analyse.js'
+import { UNKNOWN_LENGTH, googleDay, makeQuota, nextReset } from './limits.js'
 import { cleanDraft, cleanPlace, cleanReview } from './clean.js'
 import { SAMPLE } from './sample.js'
 import { guess } from './guess.js'
@@ -35,7 +36,9 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const ytKey = env.YOUTUBE_API_KEY || ''
   // gemini-3.7-flash was a wrong default in the first .env.example: there is no such model.
   const model = [undefined, '', 'gemini-3.7-flash'].includes(env.GEMINI_MODEL) ? 'gemini-3.8-flash' : env.GEMINI_MODEL
-  const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model } : null
+  const now = geminiWaits?.now || Date.now
+  const quota = makeQuota({ usage: data.usage, env, video: videoModels(model), save: () => store.save(), now, wait: geminiWaits?.wait })
+  const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model, quota } : null
   const { geocode, locate, town } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
   // Google's terms allow its locations on a Google map only, so the browser key is needed too.
   const google = env.GOOGLE_PLACES_SERVER_KEY && env.GOOGLE_MAPS_API_KEY ? makeGoogle({ fetch, key: env.GOOGLE_PLACES_SERVER_KEY, town }) : null
@@ -60,14 +63,23 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     if (!busyDrafting.has(v.id)) busyDrafting.set(v.id, draftOnce(v).finally(() => busyDrafting.delete(v.id)))
     return busyDrafting.get(v.id)
   }
-  function usedToday() {
-    const day = new Date().toISOString().slice(0, 10)
-    if (data.usage.day !== day) data.usage = { day, gemini: 0 }
-    return data.usage.gemini
-  }
+  const usedToday = () => quota.today().gemini
+  // The day's videos: our own limit, or fewer when Google's requests do not allow as many.
+  const videosADay = Math.min(dailyLimit, quota.requestsADay())
+  const keep = reserved(videosADay)
+  const lengthOf = (v) => v.seconds || UNKNOWN_LENGTH
+  const tooLong = (v) => (quota.plan(lengthOf(v)) ? '' : `This video is ${Math.round(lengthOf(v) / 60)} minutes long, which is more than Google's limits allow at once. Fill it in by hand`)
+  /** Nothing more can be watched today. Part of the day is kept for the person's own videos. */
+  const dayFull = (extra) => usedToday() >= dailyLimit - (extra ? keep : 0) || quota.requestsLeft() <= (extra ? keep : 0)
+  /** This video does not fit in what is left of the day's video hours; a shorter one may. */
+  const noTime = (v, extra) => lengthOf(v) > quota.secondsLeft() - (extra && quota.maxSeconds !== Infinity ? quota.maxSeconds / 5 : 0)
+
   async function draftOnce(v) {
     if (!gemini) throw new Oops(400, 'Add GEMINI_API_KEY to .env to fill details in automatically')
     if (usedToday() >= dailyLimit) throw new Oops(429, `Today's limit of ${dailyLimit} videos is used up. Raise GEMINI_DAILY_LIMIT or wait until tomorrow`)
+    if (tooLong(v)) throw new Oops(400, tooLong(v))
+    if (dayFull()) throw new Oops(429, "Google's requests for today are used up. The video is tried again by itself after Google's day ends")
+    if (noTime(v)) throw new Oops(429, "This video is longer than what is left of Google's video hours for today. It is tried again by itself")
     data.usage.gemini++
     try {
       v.drafts = (await analyse(fetch, gemini, v, geminiWaits)).map(cleanDraft)
@@ -77,9 +89,9 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     } catch (e) {
       v.error = e.message
       if (e.busy) {
-        data.usage.gemini-- // a busy server does not use up the day's limit
+        data.usage.gemini = Math.max(0, data.usage.gemini - 1) // a busy server does not use up the day's limit
         v.waits = (v.waits || 0) + 1
-        const today = new Date().toISOString().slice(0, 10)
+        const today = googleDay(now())
         if (v.waitDay !== today) Object.assign(v, { waitDay: today, waitDays: (v.waitDays || 0) + 1 })
       } else v.tries = (v.tries || 0) + 1
       await store.save()
@@ -214,7 +226,9 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       // Videos that Google turned away before go last, so one that never fits its limits cannot hold up the others.
       for (let v; (v = nextUp(Object.values(data.videos), tried));) {
         const extra = fromChannel(v)
-        const full = limit || (extra && usedToday() >= dailyLimit - reserved(dailyLimit))
+        const full = limit || dayFull(extra)
+        // A video that never fits stays on the desk. One that only does not fit today is left for later, and shorter ones go on.
+        const skip = full || tooLong(v) || noTime(v, extra)
         if (extra && !v.drafts && !v.fit) {
           if (!full && sorting) { sorting = await sortSome(v); if (sorting) continue }
           tried.add(v.id)
@@ -223,7 +237,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
         tried.add(v.id)
         // Drafts from before automatic posting lack the answers its checks need, so those videos are watched again.
         const stale = data.autoPost && !v.noAuto && v.drafts?.length && v.draftedBy !== DRAFT_VERSION
-        if (!full && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
+        if (!skip && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
         await postConfident(v).catch((e) => log('automatic posting will be tried again:', v.id, e.message))
         const miss = clearMiss(v)
         if (miss) { Object.assign(v, onMap(v.id) ? { status: 'done' } : { status: 'skipped', skippedWhy: miss }); await store.save() }
@@ -360,6 +374,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   }
   const deskState = () => ({
     autoPost: data.autoPost, playlistUrl: data.playlistUrl, lastSync: data.lastSync, hasYouTubeKey: Boolean(ytKey), hasGemini: Boolean(gemini), hasGoogle: Boolean(google), googleError, sortError,
+    today: gemini && { watched: usedToday(), limit: videosADay, requestsLeft: quota.requestsLeft(), requests: quota.requestsADay(), hoursLeft: quota.maxSeconds === Infinity ? null : quota.secondsLeft() / 3600, hours: quota.maxSeconds / 3600, resetsAt: new Date(nextReset(now())).toISOString() },
     channels: Object.values(data.channels).sort((a, b) => a.title.localeCompare(b.title)).map((c) => {
       const mine = Object.values(data.videos).filter((v) => v.channelId === c.id && !v.gone)
       return { ...c, waiting: mine.filter((v) => v.status === 'new' && !v.drafts).length, skipped: mine.filter((v) => v.status === 'skipped').length, onMap: Object.values(data.places).filter((p) => p.reviews.some((r) => data.videos[r.videoId]?.channelId === c.id)).length }
@@ -368,7 +383,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     videos: Object.values(data.videos).sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
       .map((v) => (v.drafts?.length ? { ...v, drafts: v.drafts.map((d) => withLink(v, d)) } : v.status !== 'new' ? v
         // queued: from a channel, and the app has not come to it yet
-        : { ...v, hint: guess(v), queued: fromChannel(v) && !v.drafts && (v.tries || 0) < MAX_TRIES })),
+        : { ...v, hint: guess(v), queued: fromChannel(v) && !v.drafts && (v.tries || 0) < MAX_TRIES && !(v.fit && tooLong(v)), ...(gemini && !v.drafts && tooLong(v) && { error: tooLong(v) }) })),
     places: Object.values(data.places),
   })
 

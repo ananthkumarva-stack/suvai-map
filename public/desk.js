@@ -51,6 +51,7 @@ function home() {
       h('div', { class: 'checks', style: 'margin-top:14px' }, h('label', {}, auto, 'Post places automatically when the name, type and location are clear')),
       state.googleError && h('p', { class: 'note bad' }, `Google place lookup failed: ${state.googleError}`),
       state.hasGemini && !state.hasGoogle && h('p', { class: 'note' }, 'Locations come from OpenStreetMap, which misses many small shops. Google place lookup is off: see GOOGLE_PLACES_SERVER_KEY in .env.example.'),
+      state.today && h('p', { class: 'note' }, todayLine(state.today)),
       state.hasGemini && h('p', { class: 'note' }, 'Doubtful ones wait under "To review" with the reason.'),
       h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const r = await call('POST', 'videos', { url: e.target.url.value }); say(r.already ? 'That video is already here' : 'Video added'); await refresh() }) },
         field('Add one video', 'url', '', { placeholder: 'https://youtu.be/…', required: true }), h('button', { class: 'btn plain' }, 'Add video')),
@@ -60,6 +61,9 @@ function home() {
     h('div', { class: 'tabs', role: 'tablist' }, Object.entries(groups).map(([k, [name, list]]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { tab = k; home() } }, `${name} (${list.length})`))),
     h('ul', { class: 'vids' }, groups[tab][1].length ? [...groups[tab][1].slice(0, MOST).map(tab === 'done' ? placeRow : videoRow), groups[tab][1].length > MOST && h('li', { class: 'empty', style: 'display:block' }, `Showing the first ${MOST}.`)] : h('li', { class: 'empty', style: 'display:block' }, { new: 'No videos waiting. Add some to your playlist, then check now.', queued: 'No channel videos waiting.', done: 'No places yet.', skipped: 'Nothing skipped.' }[tab])))
 }
+
+const one = (n) => Number(n.toFixed(1))
+const todayLine = (t) => `Today: ${t.watched} of up to ${t.limit} videos watched. Left at Google: ${t.requestsLeft} of ${t.requests} requests${t.hoursLeft == null ? '' : ` and ${one(t.hoursLeft)} of ${one(t.hours)} hours of video`}. Starts again at ${new Date(t.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
 
 const yearAgo = () => { const d = new Date(); d.setFullYear(d.getFullYear() - 1); return d.toISOString().slice(0, 10) }
 function channelBox() {

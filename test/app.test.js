@@ -6,12 +6,21 @@ import path from 'node:path'
 import { createApp } from '../src/server.js'
 import { channelRef, playlistId, videoId, parseFeed } from '../src/youtube.js'
 import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
+import { analyse, sortVideos } from '../src/analyse.js'
+import { googleDay, makeQuota, nextReset } from '../src/limits.js'
+import { duration } from '../src/youtube.js'
 import { guess } from '../src/guess.js'
 import { isMapsLink, linkInDescription, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
 
 const A = 'aaaaaaaaaaa', B = 'bbbbbbbbbbb', LIST = 'PLabcdefghijklmnop'
 const entry = (id, t) => `<entry><yt:videoId>${id}</yt:videoId><title>${t}</title><author><name>Chan &amp; Co</name></author><published>2026-05-01T00:00:00+00:00</published><media:group><media:description>Hi</media:description></media:group></entry>`
 const reply = (b, ok = true) => ({ ok, status: ok ? 200 : 404, json: async () => b, text: async () => b })
+
+// A clock that moves only when the app waits, so tests of the limits take no time.
+function clock(waits = [1]) {
+  const c = { t: Date.now(), waits, slept: [], now: () => c.t, wait: async (ms) => { c.slept.push(ms); c.t += ms } }
+  return c
+}
 
 async function start({ fetch, env = {} } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
@@ -191,9 +200,8 @@ test('a busy Gemini is retried, then the second model is tried', async () => {
     return reply({ candidates: [{ content: { parts: [{ text: JSON.stringify({ restaurants: [{ name: 'R1', dishes: [] }] }) }] } }] })
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
-  const app = await createApp({ env: { GEMINI_API_KEY: 'k', GEMINI_MODEL: 'm1' }, fetch, dataDir: dir, log() {}, geminiWaits: { waits: [1], wait: async () => {} } })
-  const { analyse } = await import('../src/analyse.js')
-  const out = await analyse(fetch, { key: 'k', model: 'm1' }, { id: A, title: 't', channel: 'c' }, { waits: [1], wait: async () => {} })
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', GEMINI_MODEL: 'm1' }, fetch, dataDir: dir, log() {}, geminiWaits: clock() })
+  const out = await analyse(fetch, { key: 'k', model: 'm1' }, { id: A, title: 't', channel: 'c' }, clock())
   assert.deepEqual([asked, out[0].name], [['m1', 'm1', 'gemini-3.6-flash'], 'R1'])
   app.server.close()
 })
@@ -280,7 +288,7 @@ async function auto({ videos, answers, map = {}, env = {} }) {
     return reply(state.videos.map((id) => entry(id, id)).join(''))
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
-  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {} })
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {}, geminiWaits: clock() })
   const settle = async () => { await app.sync(); await app.idle() }
   return { app, state, asked, settle, data: app.store.data, places: () => Object.values(app.store.data.places) }
 }
@@ -400,7 +408,7 @@ async function withGoogle({ places, env = KEYS, draft = KUMARAN, map = TVM }) {
     return reply(entry(A, 'One'))
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
-  const make = (e) => createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ...e }, fetch, dataDir: dir, geoGap: 0, log() {} })
+  const make = (e) => createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST, ...e }, fetch, dataDir: dir, geoGap: 0, log() {}, geminiWaits: clock() })
   const app = await make(env)
   const settle = async (x = app) => { await x.upkeep(); await x.sync(); await x.idle(); return Object.values(x.store.data.places) }
   return { g, app, make, settle, hold: (x = app) => x.store.data.videos[A].drafts?.[0]?.hold }
@@ -468,6 +476,7 @@ test('Google locations are refreshed after 20 days and never kept past 30', asyn
 test("videos wait for Google's daily limit and are never given up on", async () => {
   const C = 'ccccccccccc', daily = { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } }
   let refuse = daily, only = null
+  const time = clock()
   const asked = []
   const fetch = async (u, o) => {
     if (!String(u).includes('generativelanguage')) return reply([A, B, C].map((id) => entry(id, id)).join(''))
@@ -476,10 +485,14 @@ test("videos wait for Google's daily limit and are never given up on", async () 
     return reply({ candidates: [{ content: { parts: [{ text: '{"restaurants":[]}' }] } }] })
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
-  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST }, fetch, dataDir: dir, log() {}, geminiWaits: { waits: [1], wait: async () => {} } })
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', PLAYLIST_URL: LIST }, fetch, dataDir: dir, log() {}, geminiWaits: time })
   const check = async () => { asked.length = 0; await app.sync(); await app.idle(); return [...asked] }
   const v = app.store.data.videos
-  for (let i = 0; i < 5; i++) assert.equal((await check()).length, 2) // one try with each model, then stop until the next check
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await check()).length, 2) // one try with each model
+    assert.equal((await check()).length, 0) // and no more until Google's next day
+    time.t = nextReset(time.t)
+  }
   assert.ok(Object.values(v).every((x) => !x.tries && x.status === 'new' && !x.drafts)); assert.equal(app.store.data.usage.gemini, 0)
   assert.match(v[A].error, /tried again by itself/)
   // One video that is always too much for the per-minute limit goes last and does not stop the others.
@@ -503,7 +516,7 @@ test('reads channel links, and refuses what is not one', () => {
 })
 
 // uploads: [{ id, days, title }]. sort: title -> fit. answers: video id -> restaurants.
-async function channels({ uploads, sort = {}, answers = {}, env = {}, list = [] }) {
+async function channels({ time = clock([]), uploads, sort = {}, answers = {}, env = {}, list = [] }) {
   const s = { uploads, sort, answers, list, deleted: new Set(), watched: [], sorted: [], sortFails: null, watchFails: null, playlistDown: false }
   const all = () => [...s.uploads, ...s.list].filter((v) => !s.deleted.has(v.id))
   const fetch = async (u, o) => {
@@ -517,7 +530,7 @@ async function channels({ uploads, sort = {}, answers = {}, env = {}, list = [] 
       const from = Number(url.searchParams.get('pageToken') || 0), rows = s.uploads.filter((v) => !s.deleted.has(v.id))
       return reply({ items: rows.slice(from, from + 50).map((v) => ({ contentDetails: { videoId: v.id, videoPublishedAt: daysAgo(v.days) } })), ...(rows.length > from + 50 && { nextPageToken: String(from + 50) }) })
     }
-    if (url.pathname.endsWith('/videos')) return reply({ items: url.searchParams.get('id').split(',').map((id) => all().find((v) => v.id === id)).filter(Boolean).map((v) => ({ id: v.id, snippet: { title: v.title, channelTitle: 'Food Tamil', channelId: UC, publishedAt: daysAgo(v.days), liveBroadcastContent: v.live || 'none' } })) })
+    if (url.pathname.endsWith('/videos')) return reply({ items: url.searchParams.get('id').split(',').map((id) => all().find((v) => v.id === id)).filter(Boolean).map((v) => ({ id: v.id, contentDetails: { duration: v.length || 'PT10M' }, snippet: { title: v.title, channelTitle: 'Food Tamil', channelId: UC, publishedAt: daysAgo(v.days), liveBroadcastContent: v.live || 'none' } })) })
     if (u.includes('generativelanguage')) {
       const parts = JSON.parse(o.body).contents[0].parts
       if (parts[0].fileData) {
@@ -532,7 +545,7 @@ async function channels({ uploads, sort = {}, answers = {}, env = {}, list = [] 
     return reply(MAP[url.searchParams.get('q')] || [])
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), 'suvai-'))
-  const app = await createApp({ env: { GEMINI_API_KEY: 'k', YOUTUBE_API_KEY: 'k', ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {}, geminiWaits: { waits: [], wait: async () => {} } })
+  const app = await createApp({ env: { GEMINI_API_KEY: 'k', YOUTUBE_API_KEY: 'k', ADMIN_PASSWORD: 'open sesame', ...env }, fetch, dataDir: dir, geoGap: 0, log() {}, geminiWaits: time })
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${app.server.address().port}`
   let cookie = ''
@@ -543,7 +556,7 @@ async function channels({ uploads, sort = {}, answers = {}, env = {}, list = [] 
   }
   await call('POST', '/api/desk/login', { password: 'open sesame' })
   const add = async (since = daysAgo(365).slice(0, 10), url = '@food') => { const r = await call('POST', '/api/desk/channels', { url, since }); await app.idle(); return r }
-  return { s, app, call, add, v: app.store.data.videos, data: app.store.data, sync: async () => { await app.sync(); await app.idle() }, stop: () => app.server.close() }
+  return { s, time, app, call, add, v: app.store.data.videos, data: app.store.data, sync: async () => { await app.sync(); await app.idle() }, stop: () => app.server.close() }
 }
 
 test('a followed channel: sorts by title, watches likely videos, posts, skips clear misses, and is credited', async () => {
@@ -631,6 +644,7 @@ test('channel problems are shown, and do not lose videos or stop the playlist', 
     assert.deepEqual([t.v[A].status, t.s.watched.length], ['new', 0])
     assert.match((await t.call('GET', '/api/desk/state')).body.sortError, /daily limit/)
     // Errors that waiting does not cure: watched unsorted after three tries.
+    t.time.t = nextReset(t.time.t)
     t.s.sortFails = { ok: false, status: 400, json: async () => ({ error: { message: 'bad' } }) }
     await t.sync(); await t.sync(); assert.equal(t.s.watched.length, 0)
     await t.sync(); assert.equal(t.v[A].status, 'done')
@@ -641,4 +655,74 @@ test('channel problems are shown, and do not lose videos or stop the playlist', 
   } finally { t.stop() }
   const none = await channels({ uploads: [], env: { YOUTUBE_API_KEY: '' } })
   try { assert.match((await none.add()).body.error, /YOUTUBE_API_KEY/) } finally { none.stop() }
+})
+
+// ---- Google's limits ----
+test("Google's day starts at midnight Pacific time, also when the clocks change", () => {
+  for (const [now, next] of [['2027-01-01T18:30:00Z', '2027-01-02T08:00:00Z'], ['2027-07-01T06:59:59Z', '2027-07-01T07:00:00Z'], ['2027-03-14T08:30:00Z', '2027-03-15T07:00:00Z'], ['2026-11-01T07:30:00Z', '2026-11-02T08:00:00Z']]) {
+    const at = nextReset(Date.parse(now))
+    assert.equal(new Date(at).toISOString(), next.replace('Z', '.000Z'))
+    assert.notEqual(googleDay(at), googleDay(at - 1))
+  }
+  assert.deepEqual(['PT1H2M3S', 'PT45S', 'P1DT1S', 'P0D', '', undefined].map(duration), [3723, 45, 86401, 0, 0, 0])
+})
+
+test('never more requests or tokens in a minute, or requests in a day, than allowed', async () => {
+  const time = clock(), q = makeQuota({ video: ['m'], ...time }), sent = []
+  const ask = async (m, tokens) => { const turn = await q.take(m, tokens); if (turn) sent.push({ at: turn.at, tokens }); return turn }
+  const most = (of) => Math.max(...sent.map((x) => sent.filter((y) => y.at >= x.at && y.at < x.at + 60000).reduce((n, y) => n + of(y), 0)))
+  await Promise.all(Array.from({ length: 12 }, () => ask('m', 1000))) // all at once
+  assert.equal(most(() => 1), 5)
+  for (let i = 0; i < 12; i++) await ask('m', 90000)
+  assert.ok(most((x) => x.tokens) <= 250000)
+  assert.deepEqual([sent.length, q.left('m'), await q.take('m', 1)], [20, 0, null])
+  time.t = nextReset(time.t); assert.equal(q.left('m'), 20)
+  // Numbers from .env replace the free ones, for the models that watch videos only.
+  const paid = makeQuota({ video: ['m'], env: { GEMINI_RPD: '1000', GEMINI_RPM: '', GEMINI_TPM: 'x', GEMINI_VIDEO_HOURS: '0' }, ...time })
+  assert.deepEqual([paid.left('m'), paid.left('gemini-3.5-flash-lite'), paid.secondsLeft()], [1000, 500, Infinity])
+})
+
+test('long videos are watched with fewer pictures, and the real token count is kept', async () => {
+  const time = clock(), sent = []
+  const fetch = async (u, o) => { sent.push(JSON.parse(o.body).contents[0].parts[0]); return reply({ candidates: [{ content: { parts: [{ text: '{"restaurants":[]}' }] } }], usageMetadata: { promptTokenCount: 200000 } }) }
+  const usage = {}, gemini = { key: 'k', model: 'm', quota: makeQuota({ usage, video: ['m'], ...time }) }
+  await analyse(fetch, gemini, { id: A, seconds: 600 }, time)
+  assert.equal(sent[0].videoMetadata, undefined); assert.deepEqual([usage.recent.m[0].tokens, usage.seconds], [200000, 600])
+  await analyse(fetch, gemini, { id: A, seconds: 3600 }, time)
+  assert.ok(sent[1].videoMetadata.fps >= 0.2 && sent[1].videoMetadata.fps < 1); assert.ok(time.slept[0] > 60000)
+  await assert.rejects(analyse(fetch, gemini, { id: A, seconds: 3 * 3600 }, time), /too long/); assert.equal(sent.length, 2)
+  await analyse(fetch, gemini, { id: A }, time); assert.equal(usage.seconds, 4200 + 2000) // length not known before
+})
+
+test('titles are sorted by a lighter model, and a limit per minute is waited for as long as Google says', async () => {
+  const time = clock(), asked = []
+  let refuse = true
+  const fetch = async (u) => {
+    asked.push(String(u).match(/models\/([^:]+)/)[1])
+    if (refuse) { refuse = false; return { ok: false, status: 429, json: async () => ({ error: { message: 'per minute', details: [{ retryDelay: '37.5s' }] } }) } }
+    return reply({ candidates: [{ content: { parts: [{ text: '{"videos":[{"n":1,"fit":"no","reason":"Recipe"}]}' }] } }] })
+  }
+  assert.equal((await sortVideos(fetch, { key: 'k', model: 'm' }, [{ title: 'x' }], time))[0].fit, 'no')
+  assert.deepEqual([asked, time.slept], [['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite'], [38500]])
+})
+
+test("the queue stays within the day's requests and video hours, with room kept for the playlist", async () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: vid(i), days: i + 1, title: 't' + i }))
+  const t = await channels({ uploads: many })
+  try {
+    await t.add(); assert.equal(t.s.watched.length, 32) // 2 models with 20 requests each, 8 kept
+    const { today } = (await t.call('GET', '/api/desk/state')).body
+    assert.deepEqual([today.limit, today.requestsLeft, today.requests], [40, 8, 40])
+    await t.sync(); assert.equal(t.s.watched.length, 32)
+    t.time.t = nextReset(t.time.t); await t.sync(); assert.equal(t.s.watched.length, 60)
+  } finally { t.stop() }
+  // 8 hours a day, 1.6 of them kept: six of an hour, and then a short one that still fits.
+  const h = await channels({ uploads: [...many.slice(0, 9).map((v) => ({ ...v, length: 'PT1H' })), { id: B, days: 300, title: 'short', length: 'PT5M' }, { id: A, days: 301, title: 'huge', length: 'PT3H' }], list: [] })
+  try {
+    await h.add(); assert.deepEqual([h.s.watched.length, h.s.watched.at(-1)], [7, B])
+    const huge = (await h.call('GET', '/api/desk/state')).body.videos.find((v) => v.id === A)
+    assert.match(huge.error, /180 minutes long/); assert.equal(huge.queued, false)
+    assert.equal((await h.call('POST', `/api/desk/videos/${A}/draft`)).status, 400)
+    h.time.t = nextReset(h.time.t); await h.sync(); assert.equal(h.s.watched.length, 10)
+  } finally { h.stop() }
 })

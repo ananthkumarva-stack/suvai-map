@@ -68,12 +68,19 @@ const api = async (fetch, path, params) =>
   (await get(fetch, `https://www.googleapis.com/youtube/v3/${path}?${new URLSearchParams(params)}`,
     'Could not read from YouTube. Check the link is public or unlisted, and that the API key is right')).json()
 
+/** YouTube's length, e.g. PT1H2M3S, in seconds. */
+export function duration(s) {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(s || '')
+  return m ? (m[1] || 0) * 86400 + (m[2] || 0) * 3600 + (m[3] || 0) * 60 + Number(m[4] || 0) : 0
+}
+
 export async function videosById(fetch, key, ids) {
   const out = []
   for (let i = 0; i < ids.length; i += 50) {
-    const r = await api(fetch, 'videos', { part: 'snippet', id: ids.slice(i, i + 50).join(','), key })
-    for (const { id, snippet: s } of r.items || []) {
-      out.push({ id, title: s.title, channel: s.channelTitle, channelId: s.channelId || '', live: ['live', 'upcoming'].includes(s.liveBroadcastContent), publishedAt: s.publishedAt, description: s.description || '' })
+    const r = await api(fetch, 'videos', { part: 'snippet,contentDetails', id: ids.slice(i, i + 50).join(','), key })
+    for (const { id, snippet: s, contentDetails: c } of r.items || []) {
+      const seconds = duration(c?.duration)
+      out.push({ id, title: s.title, channel: s.channelTitle, channelId: s.channelId || '', live: ['live', 'upcoming'].includes(s.liveBroadcastContent), publishedAt: s.publishedAt, description: s.description || '', ...(seconds && { seconds }) })
     }
   }
   return out

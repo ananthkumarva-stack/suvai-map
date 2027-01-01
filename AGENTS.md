@@ -11,6 +11,8 @@
 - A place that a person removes, or a video they bring back from Skipped, is never posted automatically again (`noAuto`).
 - Channel videos (`src/channels.js`, `source: 'channel'`) never go ahead of the person's own: playlist and single videos first, with part of the day kept for them.
   Only clear misses are skipped without a person, always with the reason in `skippedWhy`. When unsure, watch the video or leave it on the desk.
+- Every Gemini request goes through `ask` in `src/analyse.js`, which takes its turn from `src/limits.js` first (Kumar asked to stay within all of Google's limits).
+  Never call Gemini around it. Retries and the second model count too. A new model needs its free limits there, from aistudio.google.com/rate-limit.
 - The home page credits every followed channel and every channel with a video on the map. Keep that.
 - YouTube data must be refreshed within 30 days, so every stored video is read again at each check (`doSync`).
 - Don't store Google Maps content. Coordinates come from OpenStreetMap or from a pin placed by hand. One exception, `src/google.js`:
