@@ -1,0 +1,24 @@
+# Gives the map its own public address, https://suvai.<your tailnet>.ts.net, through Tailscale Funnel.
+# A project of its own, so that a Tailscale problem can never undo an update of the map.
+# Start: docker compose -f deploy/tailscale/compose.yml up -d    Stop (takes the address offline): the same with "down"
+name: suvai-tailscale
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: suvai
+    environment:
+      TS_HOSTNAME: suvai
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - state:/var/lib/tailscale
+      - ./config:/config:ro
+    networks: [map]
+    restart: unless-stopped
+volumes:
+  state:
+networks:
+  map:
+    name: suvai-map_default
+    external: true
