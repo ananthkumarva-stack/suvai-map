@@ -27,6 +27,16 @@ cd suvai-map
 
 Then open http://localhost:8090. The desk password is in `.env`. After changing `.env`, run `docker compose up -d`.
 
+## Who can open the review desk
+
+`/desk` and its API always ask for the password. On top of that, when the site is reached through Tailscale:
+
+- **Public visitors (Funnel)** get "Not found" for the desk. The map works.
+- **Your own signed-in Tailscale devices** can open it, and so can your home network at port 8090.
+- Any other reverse proxy gets "Not found" too, because it can't say who is asking.
+
+Add the site's new address to the allowed websites of `GOOGLE_MAPS_API_KEY`, or visitors there see OpenStreetMap.
+
 ## How updates reach the server
 
 1. A commit is pushed to `main`.

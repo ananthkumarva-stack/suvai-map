@@ -34,6 +34,24 @@ test('reads links, and refuses look-alike sites', () => {
   assert.equal(videoId('https://example.com/watch?v=' + A), null)
 })
 
+test('the desk is hidden from the public internet, and the map is not', async () => {
+  const t = await start()
+  try {
+    const get = async (p, headers) => (await fetch(t.base + p, { headers })).status
+    const proxy = { 'x-forwarded-host': 'suvai.example.ts.net', 'x-forwarded-for': '203.0.113.5', 'x-forwarded-proto': 'https' }
+    const funnel = { ...proxy, 'tailscale-funnel-request': '?1' }
+    const own = { ...proxy, 'tailscale-user-login': 'me@example.com' }
+    const pages = ['/desk', '/desk.html', '/desk.js', '/%64esk.html', '/%2Fdesk.html', '/DESK.html']
+    for (const h of [funnel, proxy, { ...own, 'tailscale-funnel-request': '?1' }]) {
+      for (const p of [...pages, '/api/desk/state']) assert.equal(await get(p, h), 404, p)
+      const r = await fetch(t.base + '/api/desk/login', { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: '{"password":"open sesame"}' })
+      assert.equal(r.status, 404); assert.equal(r.headers.get('set-cookie'), null)
+      for (const p of ['/', '/api/places', '/api/config']) assert.equal(await get(p, h), 200, p)
+    }
+    for (const h of [own, {}]) { assert.equal(await get('/desk', h), 200); assert.equal(await get('/api/desk/state', h), 401) }
+  } finally { t.stop() }
+})
+
 test('reads the public feed', () => {
   const [v] = parseFeed(`<feed>${entry(A, 'Tom &amp; Jerry &lt;b&gt;')}</feed>`)
   assert.deepEqual([v.id, v.title, v.channel, v.description], [A, 'Tom & Jerry <b>', 'Chan & Co', 'Hi'])

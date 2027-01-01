@@ -18,6 +18,7 @@
 - `GOOGLE_PLACES_SERVER_KEY` is secret. Never send it to a browser. Only `GOOGLE_MAPS_API_KEY` is public.
   A pasted Google Maps link is kept as a link only; its location just moves the desk's map view.
   Google place IDs may be stored. Google results (Places search) only move the view; the person clicks to place the pin.
+- The desk is never public: `deskHidden` in `src/server.js` hides it from Tailscale Funnel and unknown proxies. New desk pages and APIs must stay behind it.
 - Maps go through `public/mapkit.js` (Google when GOOGLE_MAPS_API_KEY is set, else Leaflet). Don't call `L.` or `google.` elsewhere.
 - `public/*.js`: build elements with `h()`. Never put outside text into `innerHTML`.
 - Change `deploy/update.sh` and `deploy/update.ps1` together.
