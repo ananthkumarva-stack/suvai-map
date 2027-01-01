@@ -83,8 +83,28 @@ The playlist is checked every `SYNC_HOURS` (3) hours, or at once with "Save and 
 
 If only the street or area is found, the public page says that the pin is approximate. Everything else waits under "To review" with
 the reason. A second video of a place that is already on the map is added to that place. A place you remove is not posted again.
-At most `GEMINI_DAILY_LIMIT` (50) videos are watched a day; the rest follow the next day. Google's free tier has its own daily limits, which can be
-lower (for example 8 hours of YouTube video). Videos over them wait and are tried again at the next checks.
+At most `GEMINI_DAILY_LIMIT` (50) videos are watched a day, or fewer when Google's own limits are reached first (see below). The rest follow the next day.
+
+## Staying within Google's Gemini limits
+
+Google limits requests a minute, input tokens a minute, requests a day and hours of YouTube video a day, and counts them for the whole Google project.
+The app counts all of these itself (`src/limits.js`) and waits before it would go over. The free tier, read in
+[AI Studio](https://aistudio.google.com/rate-limit) on 1 January 2027 (Google's [article](https://aistudio.google.com/docs/rate-limits) explains the limits
+but does not list these models):
+
+| Used for | Model | Requests a minute | Tokens a minute | Requests a day |
+|---|---|---|---|---|
+| Watching videos | `gemini-3.8-flash`, then `gemini-3.6-flash` | 5 each | 250,000 each | 20 each |
+| Sorting channel videos by title | `gemini-3.5-flash-lite`, then `gemini-3.1-flash-lite` | 15 each | 250,000 each | 500 each |
+
+- **So the free tier allows at most 40 videos a day, not 50**, and 8 hours of video in all: 40 videos of 12 minutes, or 16 of half an hour. A failed try counts too.
+- The day starts at midnight Pacific time (1:30 pm in India, 12:30 pm in the American summer). The desk shows what is left.
+- Videos over about 34 minutes are watched with fewer pictures a second, so that they fit in a minute's tokens. Over about 78 minutes they don't fit at all and
+  wait on the desk to be filled in by hand.
+- When Google says that the day is used up, for example because another app uses the same project, that model is not asked again until the next day.
+- Without `YOUTUBE_API_KEY` the length of a video is not known, and 20 minutes are assumed until it has been watched.
+- **With a paid plan**, put your numbers from AI Studio in `.env` as `GEMINI_RPM`, `GEMINI_TPM`, `GEMINI_RPD` (the lower of the two video models) and
+  `GEMINI_VIDEO_HOURS=0` (no limit).
 
 ## Following YouTube channels
 
@@ -93,11 +113,11 @@ On the desk, under "YouTube channels", paste a channel's link (`https://www.yout
 
 1. New videos since that date are listed. Live streams are read once they have ended.
 2. Gemini reads only their titles and descriptions, 40 videos at a time. Clear misses, such as recipes, vlogs and big hotels, go to "Skipped" with the reason.
-   This does not count towards `GEMINI_DAILY_LIMIT`, but does count towards Google's own request limits.
+   A lighter Gemini model with its own, larger daily limit does this, so it takes nothing from the videos.
 3. Likely videos are watched, newest first, and then those that the text says too little about. The rules above decide what is posted and what waits under "To review".
 4. A watched video with no eatery, or with only commercial restaurants, also goes to "Skipped".
 
-- **Order**: videos in your playlist, and ones added one by one, always go first. 10 of the 50 daily videos (a fifth of a limit below 50) are kept for them.
+- **Order**: videos in your playlist, and ones added one by one, always go first. A fifth of the day (8 of 40 videos, and of the video hours) is kept for them.
   A channel with hundreds of videos can take days or weeks. What is left is under "From channels, waiting".
 - **A video skipped by mistake**: press "Bring back", and it is watched and waits on the desk for you. Or add it to your playlist to let it be posted automatically.
 - **Change the start date**: add the same channel again with the new date.
