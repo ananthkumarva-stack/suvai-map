@@ -10,6 +10,8 @@
   Anything doubtful waits on the review desk with a reason in `draft.hold`. Keep it that way: no guessed names or places in public.
 - A place that a person removes, or a video they bring back from Skipped, is never posted automatically again (`noAuto`).
 - Channel videos (`src/channels.js`, `source: 'channel'`) never go ahead of the person's own: playlist and single videos first, with part of the day kept for them.
+  Places from them must pass the stricter checks in `channelMiss` and `channelHold` (`src/autopost.js`): Kumar wants clean places for everyday meals, with a shop and
+  some seating preferred but not required. These checks don't apply to the playlist.
   Only clear misses are skipped without a person, always with the reason in `skippedWhy`. When unsure, watch the video or leave it on the desk.
 - Every Gemini request goes through `ask` in `src/analyse.js`, which takes its turn from `src/limits.js` first (Kumar asked to stay within all of Google's limits).
   Never call Gemini around it. Retries and the second model count too. A new model needs its free limits there, from aistudio.google.com/rate-limit.

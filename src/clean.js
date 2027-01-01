@@ -50,4 +50,7 @@ export function cleanPlace(p = {}) {
 
 export const cleanDraft = (d) => ({ ...cleanPlace(d), ...cleanReview(d), evidence: text(d?.evidence, 300), commercial: yes(d?.commercial),
   smallHomely: ['yes', 'no'].includes(d?.smallHomely) ? d.smallHomely : 'unclear',
-  nameFrom: ['sign', 'said', 'text'].includes(d?.nameFrom) ? d.nameFrom : 'unsure', concern: text(d?.concern, 200) })
+  nameFrom: ['sign', 'said', 'text'].includes(d?.nameFrom) ? d.nameFrom : 'unsure', concern: text(d?.concern, 200),
+  // Asked for the stricter checks of channel videos, see channelHold in autopost.js.
+  ...Object.fromEntries(Object.entries({ serves: ['meals', 'snacks'], premises: ['shop', 'covered', 'open'], cooking: ['protected', 'exposed'], clean: ['yes', 'no'], seating: ['yes', 'no'] })
+    .map(([k, known]) => [k, known.includes(d?.[k]) ? d[k] : 'unclear'])) })

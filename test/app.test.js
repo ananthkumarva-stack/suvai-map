@@ -5,10 +5,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { createApp } from '../src/server.js'
 import { channelRef, playlistId, videoId, parseFeed } from '../src/youtube.js'
-import { cleanPlace, cleanReview, seconds } from '../src/clean.js'
+import { cleanDraft, cleanPlace, cleanReview, seconds } from '../src/clean.js'
 import { analyse, sortVideos } from '../src/analyse.js'
 import { googleDay, makeQuota, nextReset } from '../src/limits.js'
 import { duration } from '../src/youtube.js'
+import { channelMiss, holdReason } from '../src/autopost.js'
 import { guess } from '../src/guess.js'
 import { isMapsLink, linkInDescription, readMapsLink, resolveMapsLink } from '../src/gmaps.js'
 
@@ -503,6 +504,7 @@ test("videos wait for Google's daily limit and are never given up on", async () 
 })
 
 // ---- following channels ----
+const clean = { ...good, serves: 'meals', premises: 'shop', cooking: 'protected', clean: 'yes', seating: 'yes' }
 const UC = 'UC' + 'x'.repeat(22), UP = 'UU' + 'x'.repeat(22)
 const vid = (n) => 'v' + String(n).padStart(10, '0')
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString()
@@ -562,7 +564,7 @@ async function channels({ time = clock([]), uploads, sort = {}, answers = {}, en
 test('a followed channel: sorts by title, watches likely videos, posts, skips clear misses, and is credited', async () => {
   const t = await channels({
     uploads: [{ id: A, days: 1, title: 'mess' }, { id: B, days: 2, title: 'recipe' }, { id: vid(1), days: 3, title: 'vlog' }, { id: vid(2), days: 4, title: 'palace' }, { id: vid(3), days: 5, title: 'doubt' }, { id: vid(4), days: 5, title: 'soon', live: 'upcoming' }, { id: vid(5), days: 500, title: 'old' }],
-    sort: { recipe: 'no', doubt: null }, answers: { [A]: [good], [vid(2)]: [{ ...good, name: 'Grand', commercial: true }], [vid(3)]: [{ ...good, name: 'Maybe Mess', smallHomely: 'unclear' }] },
+    sort: { recipe: 'no', doubt: null }, answers: { [A]: [clean], [vid(2)]: [{ ...clean, name: 'Grand', commercial: true }], [vid(3)]: [{ ...clean, name: 'Maybe Mess', smallHomely: 'unclear' }] },
   })
   try {
     assert.deepEqual((await t.add()).body, { title: 'Food Tamil', added: 5, known: false, error: '' })
@@ -574,7 +576,7 @@ test('a followed channel: sorts by title, watches likely videos, posts, skips cl
     assert.deepEqual([st.channels[0].onMap, st.channels[0].waiting, st.channels[0].skipped], [1, 0, 3])
     await t.sync(); assert.equal(t.s.watched.length, 4) // nothing is watched twice
     // Brought back by a person: watched, but it stays on the desk.
-    t.s.answers[B] = [good]; await t.call('POST', `/api/desk/videos/${B}/restore`); await t.sync()
+    t.s.answers[B] = [clean]; await t.call('POST', `/api/desk/videos/${B}/restore`); await t.sync()
     assert.deepEqual([t.v[B].status, t.v[B].drafts.length], ['new', 1])
     // A video that leaves YouTube leaves the map too.
     t.s.deleted.add(A); await t.sync(); assert.equal(t.v[A].gone, true)
@@ -597,7 +599,7 @@ test('the playlist goes first and keeps part of the day', async () => {
 })
 
 test("the person's playlist wins over the channel, for skipped videos too", async () => {
-  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], sort: { a: 'no' }, answers: { [A]: [good] }, env: { PLAYLIST_URL: LIST } })
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], sort: { a: 'no' }, answers: { [A]: [clean] }, env: { PLAYLIST_URL: LIST } })
   try {
     await t.add(); assert.equal(t.v[A].status, 'skipped')
     t.s.list = [t.s.uploads[0]]; await t.sync()
@@ -608,7 +610,7 @@ test("the person's playlist wins over the channel, for skipped videos too", asyn
 })
 
 test('changing the date and removing a channel forget only what nobody decided about', async () => {
-  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }, { id: B, days: 100, title: 'b' }, { id: vid(1), days: 101, title: 'c' }, { id: vid(2), days: 2, title: 'd' }], answers: { [A]: [good] }, env: { GEMINI_DAILY_LIMIT: '1' } })
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }, { id: B, days: 100, title: 'b' }, { id: vid(1), days: 101, title: 'c' }, { id: vid(2), days: 2, title: 'd' }], answers: { [A]: [clean] }, env: { GEMINI_DAILY_LIMIT: '1' } })
   try {
     await t.add(); assert.equal(t.v[A].status, 'done')
     await t.call('POST', `/api/desk/videos/${vid(1)}/skip`)
@@ -623,7 +625,7 @@ test('changing the date and removing a channel forget only what nobody decided a
 })
 
 test('a channel removed while its video is being watched posts nothing', async () => {
-  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [good] } })
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [clean] } })
   try {
     let removal
     t.s.onWatch = () => { removal = t.call('DELETE', `/api/desk/channels/${UC}`); delete t.data.channels[UC]; delete t.v[A] }
@@ -633,7 +635,7 @@ test('a channel removed while its video is being watched posts nothing', async (
 })
 
 test('channel problems are shown, and do not lose videos or stop the playlist', async () => {
-  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [good] }, env: { PLAYLIST_URL: LIST } })
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], answers: { [A]: [clean] }, env: { PLAYLIST_URL: LIST } })
   try {
     assert.equal((await t.add(undefined, 'https://www.youtube.com/@nobody')).status, 404)
     assert.equal((await t.add(undefined, 'https://example.com/@food')).status, 400)
@@ -725,4 +727,39 @@ test("the queue stays within the day's requests and video hours, with room kept 
     assert.equal((await h.call('POST', `/api/desk/videos/${A}/draft`)).status, 400)
     h.time.t = nextReset(h.time.t); await h.sync(); assert.equal(h.s.watched.length, 10)
   } finally { h.stop() }
+})
+
+test('places from channels are checked strictly, and the playlist is not', async () => {
+  const d = (x) => cleanDraft({ ...clean, ...x })
+  const posted = [{}, { seating: 'no' }, { cooking: 'unclear' }, { premises: 'covered' }]
+  const waits = [[{ serves: 'unclear' }, /breakfast/], [{ clean: 'unclear' }, /clean/], [{ cooking: 'exposed' }, /uncovered near/], [{ premises: 'covered', seating: 'no' }, /seating/],
+    [{ premises: 'covered', seating: 'unclear' }, /seating/], [{ premises: 'open' }, /open street/], [{ premises: 'unclear' }, /proper shop/], [{ serves: 'nonsense' }, /breakfast/]]
+  const skipped = [[{ serves: 'snacks' }, /snacks/], [{ clean: 'no' }, /clean/], [{ premises: 'open', cooking: 'exposed' }, /open street/], [{ commercial: true }, /commercial/]]
+  for (const x of posted) assert.equal(holdReason(d(x), true), '', JSON.stringify(x))
+  for (const [x, why] of waits) { assert.match(holdReason(d(x), true), why); assert.equal(channelMiss(d(x)), '') }
+  for (const [x, why] of skipped) { assert.match(holdReason(d(x), true), why); assert.match(channelMiss(d(x)), why) }
+  for (const [x] of [...waits, ...skipped.slice(0, 3)]) assert.equal(holdReason(d(x)), '')
+
+  const P = 'ppppppppppp', snack = { ...clean, name: 'Bajji Kadai', serves: 'snacks' }
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }, { id: B, days: 2, title: 'b' }, { id: vid(1), days: 3, title: 'c' }], list: [{ id: P, days: 9, title: 'P' }], env: { PLAYLIST_URL: LIST },
+    answers: { [A]: [snack], [B]: [{ ...clean, name: 'Quiet Mess', clean: 'unclear' }, snack], [vid(1)]: [clean, snack], [P]: [{ ...good, name: 'My Pick', serves: 'snacks' }] } })
+  try {
+    await t.add(); await t.sync()
+    assert.deepEqual([t.v[A].status, t.v[B].status, t.v[vid(1)].status, t.v[P].status], ['skipped', 'new', 'done', 'done'])
+    assert.match(t.v[A].skippedWhy, /snacks/); assert.match(t.v[B].drafts[0].hold, /clean/)
+    assert.deepEqual(Object.values(t.data.places).map((p) => p.name).sort(), ['My Pick', 'Santhi Tiffin Center'])
+  } finally { t.stop() }
+})
+
+test('channel videos watched before the stricter checks are watched once more, the playlist is not', async () => {
+  const P = 'ppppppppppp'
+  const t = await channels({ uploads: [{ id: A, days: 1, title: 'a' }], list: [{ id: P, days: 9, title: 'P' }], env: { PLAYLIST_URL: LIST }, answers: { [A]: [{ ...clean, serves: 'snacks' }] } })
+  try {
+    const old = { drafts: [cleanDraft({ ...good, name: 'Old One' })], draftedBy: 2, status: 'new', error: '' }
+    for (const d of old.drafts) for (const k of ['serves', 'premises', 'cooking', 'clean', 'seating']) delete d[k]
+    t.v[A] = { id: A, source: 'channel', fit: 'yes', channelId: UC, publishedAt: daysAgo(1), ...structuredClone(old) }; t.v[A].drafts[0].hold = 'Something'
+    t.v[P] = { id: P, source: 'playlist', publishedAt: daysAgo(9), ...structuredClone(old) }
+    await t.add(); await t.sync(); await t.sync()
+    assert.deepEqual([t.s.watched, t.v[A].status, t.v[P].status], [[A], 'skipped', 'done'])
+  } finally { t.stop() }
 })

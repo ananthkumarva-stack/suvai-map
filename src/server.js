@@ -24,8 +24,10 @@ const CSP = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap
 const G = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com https://*.ggpht.com https://*.googleusercontent.com'
 const CSP_GOOGLE = `default-src 'self'; script-src 'self' ${G} 'unsafe-eval' blob:; img-src 'self' data: blob: https://i.ytimg.com https://tile.openstreetmap.org ${G}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' ${G} data: blob:; worker-src blob:; frame-src https://www.youtube-nocookie.com https://*.google.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
 
-// Raise when the questions put to Gemini change in a way autopost.js relies on.
-const DRAFT_VERSION = 2
+// Raise when the questions put to Gemini change in a way autopost.js relies on. Version 3 added what only channel videos are
+// checked for, so the person's own videos that were watched with version 2 need not be watched again.
+const DRAFT_VERSION = 3
+const upToDate = (v) => (v.draftedBy || 0) >= (fromChannel(v) ? 3 : 2)
 const MAX_TRIES = 3
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 
@@ -236,7 +238,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
         }
         tried.add(v.id)
         // Drafts from before automatic posting lack the answers its checks need, so those videos are watched again.
-        const stale = data.autoPost && !v.noAuto && v.drafts?.length && v.draftedBy !== DRAFT_VERSION
+        const stale = (data.autoPost || extra) && !v.noAuto && v.drafts?.length && !upToDate(v)
         if (!skip && (!v.drafts || stale) && (v.tries || 0) < MAX_TRIES) await draft(v).then((r) => { limit = r.daily }, (e) => { limit = true; log('drafts paused:', e.message) })
         await postConfident(v).catch((e) => log('automatic posting will be tried again:', v.id, e.message))
         const miss = clearMiss(v)
@@ -283,12 +285,13 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   }
 
   async function postConfident(v) {
-    const allowed = () => data.videos[v.id] === v && data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && v.draftedBy === DRAFT_VERSION
+    const allowed = () => data.videos[v.id] === v && data.autoPost && !v.noAuto && !v.gone && v.status === 'new' && upToDate(v)
     if (!allowed() || !v.drafts?.length) return
+    const reason = (d) => holdReason(d, fromChannel(v))
     for (const d of [...v.drafts]) {
       // Places that OpenStreetMap could not find get one more try once Google is set up.
-      if (d.hold && !(google && !d.askedGoogle && !holdReason(d))) continue
-      let hold = holdReason(d), at = null
+      if (d.hold && !(google && !d.askedGoogle && !reason(d))) continue
+      let hold = reason(d), at = null
       if (!hold) {
         at = await whereIs(d) // throws when the search is down: tried again at the next check
         if (at.hold) hold = at.hold

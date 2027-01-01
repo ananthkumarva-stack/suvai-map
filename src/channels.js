@@ -1,5 +1,5 @@
 // Channels that the person follows from the desk. Their videos join the same queue as the playlist, behind it.
-import { unfit } from './autopost.js'
+import { channelMiss } from './autopost.js'
 
 // Of the day's videos, this many are kept for the playlist and for videos added one by one.
 export const reserved = (dailyLimit) => Math.min(10, Math.floor(dailyLimit / 5))
@@ -26,7 +26,7 @@ export function nextUp(videos, tried) {
 export function clearMiss(v) {
   if (!fromChannel(v) || v.status !== 'new' || !v.drafts) return ''
   if (!v.drafts.length) return 'No eatery found in the video'
-  return v.drafts.every(unfit) ? 'Looks like a commercial restaurant, not a small homely eatery' : ''
+  return v.drafts.every(channelMiss) ? [...new Set(v.drafts.map(channelMiss))].join('. ') : ''
 }
 
 export const dateOnly = (s) => (/^\d{4}-\d\d-\d\d$/.test(s || '') && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s) ? s : null)
