@@ -330,6 +330,14 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     const [exp, mac] = (req.headers.cookie?.match(/(?:^|;\s*)desk=([^;]+)/)?.[1] || '').split('.')
     return Boolean(mac) && Number(exp) > Date.now() && same(mac, sign(exp))
   }
+  // Through Tailscale, the desk is only for the person's own signed-in devices. Public (Funnel) visitors get "Not found",
+  // and so does anything from a proxy that does not say who is asking. Tailscale removes copies of these headers that visitors send.
+  function deskHidden(req) {
+    const h = req.headers
+    if (h['tailscale-funnel-request']) return true
+    const proxied = h['x-forwarded-host'] || h['x-forwarded-for'] || h['x-forwarded-proto']
+    return Boolean(proxied) && !h['tailscale-user-login']
+  }
   let misses = []
   function login(password) {
     if (!env.ADMIN_PASSWORD) throw new Oops(403, 'Set ADMIN_PASSWORD in .env, then restart')
@@ -478,13 +486,14 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     try { return JSON.parse(Buffer.concat(parts).toString() || '{}') || {} } catch { throw new Oops(400, 'Bad JSON') }
   }
   const VENDOR = { leaflet: 'leaflet/dist', thambi: '@fontsource/baloo-thambi-2', madurai: '@fontsource/hind-madurai' }
-  async function file(url) {
+  async function file(url, noDesk) {
     let base = path.join(ROOT, 'public'), rest = url.pathname
     const m = rest.match(/^\/vendor\/(\w+)\/(.+)$/)
     if (m && Object.hasOwn(VENDOR, m[1])) { base = path.join(ROOT, 'node_modules', VENDOR[m[1]]); rest = m[2] }
     else if (rest === '/') rest = 'index.html'
     else if (rest === '/desk') rest = 'desk.html'
     const full = path.join(base, path.normalize('/' + decodeURIComponent(rest)))
+    if (noDesk && /^desk\./i.test(path.basename(full))) return null
     if (!full.startsWith(base + path.sep) || !TYPES[path.extname(full)]) return null
     if (!(await stat(full).catch(() => null))?.isFile()) return null
     return { type: TYPES[path.extname(full)], data: await readFile(full), vendor: Boolean(m) }
@@ -499,6 +508,8 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     try {
       const url = new URL(req.url, 'http://x')
       const p = url.pathname
+      const noDesk = deskHidden(req)
+      if (noDesk && p.startsWith('/api/desk/')) throw new Oops(404, 'Not found')
       if (p === '/healthz') return json(200, { ok: true, version: env.APP_VERSION || 'dev' })
       if (p === '/api/places' && req.method === 'GET') return json(200, { places: publicPlaces(), channels: credits() })
       // A Maps JavaScript key is public by design: it is locked to this site's address in Google Cloud.
@@ -512,7 +523,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
         return json(200, await fn(req.method === 'GET' ? {} : await body(req), id, url))
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new Oops(405, 'Not allowed')
-      const f = await file(url)
+      const f = await file(url, noDesk)
       if (!f) throw new Oops(404, 'Not found')
       res.writeHead(200, { 'content-type': f.type, 'cache-control': f.vendor ? 'public, max-age=86400' : 'no-cache' })
       res.end(req.method === 'HEAD' ? undefined : f.data)

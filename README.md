@@ -27,6 +27,31 @@ cd suvai-map
 
 Then open http://localhost:8090. The desk password is in `.env`. After changing `.env`, run `docker compose up -d`.
 
+## Public address (Tailscale)
+
+`deploy/tailscale` runs a small extra Tailscale container that puts the map at `https://suvai.<your tailnet>.ts.net`, open to anyone
+(Tailscale Funnel). It is a device of its own, so other apps on the same computer keep their addresses. With the map running:
+
+```
+docker compose -f deploy/tailscale/compose.yml up -d
+docker compose -f deploy/tailscale/compose.yml logs tailscale
+```
+
+The first time, open the sign-in link from the log and approve the device. MagicDNS, HTTPS certificates and Funnel must be allowed in the
+Tailscale admin console, and key expiry is best turned off for `suvai`, or it needs a new sign-in after some months.
+To take the map offline again, run the first command with `down` instead of `up -d`. Updates of the map don't touch this container.
+Tailscale addresses always end in `ts.net`. A domain name of our own is planned for later and needs another service in front.
+
+## Who can open the review desk
+
+`/desk` and its API always ask for the password. On top of that, when the site is reached through Tailscale:
+
+- **Public visitors (Funnel)** get "Not found" for the desk. The map works.
+- **Your own signed-in Tailscale devices** can open it, and so can your home network at port 8090.
+- Any other reverse proxy gets "Not found" too, because it can't say who is asking.
+
+Add the site's new address to the allowed websites of `GOOGLE_MAPS_API_KEY`, or visitors there see OpenStreetMap.
+
 ## How updates reach the server
 
 1. A commit is pushed to `main`.
