@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/vendor/madurai/400.css"><link rel="stylesheet" href="/vendor/madurai/600.css"><link rel="stylesheet" href="/vendor/thambi/700.css">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/journey.css">
+<title>Plan a journey: Suvai Map</title><meta name="description" content="Say where you are going and when. Suvai Map shows the small, clean, low-cost places you will pass at breakfast, lunch and dinner time."></head>
+<body><div class="app journey">
+<div class="side">
+ <header class="brand"><h1><a href="/"><img src="/icon.svg" alt="" width="44" height="44">Suvai Map</a></h1><a class="home" href="/">All places</a></header>
+ <div class="top">
+  <form id="trip" autocomplete="off" novalidate>
+   <h2>Where will you eat on the way?</h2>
+   <div class="ends">
+    <label for="from">From</label><div class="combo"><input id="from" placeholder="Town where you start" enterkeyhint="next"></div>
+    <button type="button" class="swap" id="swap" aria-label="Swap start and destination"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 4v15m0 0-4-4m4 4 4-4M16 20V5m0 0-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <label for="to">To</label><div class="combo"><input id="to" placeholder="Town where you arrive" enterkeyhint="done"></div>
+   </div>
+   <div class="when">
+    <label>Day<input type="date" id="date" required></label>
+    <label>Leave at<input type="time" id="start" required></label>
+    <label>Arrive by<input type="time" id="arrive" aria-describedby="arrive-note"></label>
+   </div>
+   <p class="hint" id="arrive-note">Leave "Arrive by" empty and we work it out from the road.</p>
+   <button class="btn go" id="go">Find food on my way</button>
+   <p class="oops" id="oops" role="alert" hidden></p>
+  </form>
+  <div class="short" id="short" hidden></div>
+ </div>
+ <p class="sample" id="sample" hidden>The places below are made-up examples.</p>
+ <main class="scroll" id="scroll">
+  <section id="tries" class="tries"><h2>Try one of these</h2><ul></ul></section>
+  <section id="result" hidden aria-live="polite"></section>
+ </main>
+</div>
+<div id="map" role="region" aria-label="Map of the journey"></div>
+<div class="finish" id="finish" hidden></div>
+</div><script src="/vendor/leaflet/leaflet.js"></script><script type="module" src="/journey.js"></script></body></html>

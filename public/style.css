@@ -38,6 +38,8 @@ input, select, textarea { width: 100%; border: 1px solid #9fb0a6; border-radius:
 .brand .home { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; font-weight: 600 }
 .brand a:hover { text-decoration: underline }
 .top p { color: #d3e6da; margin-top: 2px }
+.trip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 12px; padding: 10px 14px; border-radius: 8px; background: var(--turmeric); color: var(--ink); text-decoration: none }
+.trip span { text-decoration: underline; text-underline-offset: 3px }
 .filters { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
 .filters .wide { grid-column: 1 / -1 }
 .filters input, .filters select { border-color: transparent; color: var(--ink) }

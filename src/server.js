@@ -14,6 +14,7 @@ import { guess } from './guess.js'
 import { linkInDescription, resolveMapsLink } from './gmaps.js'
 import { makeLocator } from './locate.js'
 import { makeGoogle } from './google.js'
+import { makeRouter } from './route.js'
 import { holdReason, sameEatery } from './autopost.js'
 import { SORT_BATCH, clearMiss, dateOnly, fromChannel, nextUp, reserved } from './channels.js'
 
@@ -42,6 +43,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
   const quota = makeQuota({ usage: data.usage, env, video: videoModels(model), save: () => store.save(), now, wait: geminiWaits?.wait })
   const gemini = env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model, quota } : null
   const { geocode, locate, town } = makeLocator({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
+  const route = makeRouter({ fetch, contact: env.CONTACT_EMAIL, gap: geoGap })
   // Google's terms allow its locations on a Google map only, so the browser key is needed too.
   const google = env.GOOGLE_PLACES_SERVER_KEY && env.GOOGLE_MAPS_API_KEY ? makeGoogle({ fetch, key: env.GOOGLE_PLACES_SERVER_KEY, town }) : null
   const dailyLimit = Number(env.GEMINI_DAILY_LIMIT || 50)
@@ -510,6 +512,7 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
     if (m && Object.hasOwn(VENDOR, m[1])) { base = path.join(ROOT, 'node_modules', VENDOR[m[1]]); rest = m[2] }
     else if (rest === '/') rest = 'index.html'
     else if (rest === '/desk') rest = 'desk.html'
+    else if (rest === '/journey') rest = 'journey.html'
     const full = path.join(base, path.normalize('/' + decodeURIComponent(rest)))
     if (noDesk && /^desk\./i.test(path.basename(full))) return null
     if (!full.startsWith(base + path.sep) || !TYPES[path.extname(full)]) return null
@@ -530,6 +533,11 @@ export async function createApp({ env = process.env, fetch = globalThis.fetch, g
       if (noDesk && p.startsWith('/api/desk/')) throw new Oops(404, 'Not found')
       if (p === '/healthz') return json(200, { ok: true, version: env.APP_VERSION || 'dev' })
       if (p === '/api/places' && req.method === 'GET') return json(200, { places: publicPlaces(), channels: credits() })
+      if (p === '/api/route' && req.method === 'GET') {
+        // Tailscale and other proxies put the visitor last in this list; the rest of it could be made up.
+        const visitor = req.headers['x-forwarded-for']?.split(',').at(-1).trim() || req.socket.remoteAddress
+        return json(200, await route(url.searchParams.get('from'), url.searchParams.get('to'), visitor))
+      }
       // A Maps JavaScript key is public by design: it is locked to this site's address in Google Cloud.
       if (p === '/api/config' && req.method === 'GET') return json(200, env.GOOGLE_MAPS_API_KEY ? { googleMapsKey: env.GOOGLE_MAPS_API_KEY, googleMapId: env.GOOGLE_MAP_ID || '' } : {})
       if (p === '/api/desk/login' && req.method === 'POST') return json(200, {}, { 'set-cookie': login((await body(req)).password) })
