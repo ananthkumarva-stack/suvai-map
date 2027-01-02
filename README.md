@@ -51,6 +51,7 @@ Tailscale addresses always end in `ts.net`. A domain name of our own is planned 
 - Any other reverse proxy gets "Not found" too, because it can't say who is asking.
 
 Add the site's new address to the allowed websites of `GOOGLE_MAPS_API_KEY`, or visitors there see OpenStreetMap.
+Google can take a few minutes to accept a change to the key. Then reload the page: a tab that was refused asks Google again after a minute.
 
 ## How updates reach the server
 
