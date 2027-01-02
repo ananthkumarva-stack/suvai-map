@@ -114,8 +114,20 @@ On the desk, under "YouTube channels", paste a channel's link (`https://www.yout
 1. New videos since that date are listed. Live streams are read once they have ended.
 2. Gemini reads only their titles and descriptions, 40 videos at a time. Clear misses, such as recipes, vlogs and big hotels, go to "Skipped" with the reason.
    A lighter Gemini model with its own, larger daily limit does this, so it takes nothing from the videos.
-3. Likely videos are watched, newest first, and then those that the text says too little about. The rules above decide what is posted and what waits under "To review".
-4. A watched video with no eatery, or with only commercial restaurants, also goes to "Skipped".
+3. Likely videos are watched, newest first, and then those that the text says too little about.
+4. The rules above and the stricter checks below decide what is posted, what waits under "To review" and what goes to "Skipped". A video with no eatery is skipped too.
+
+**Stricter checks.** You don't pick these videos one by one, so a place from a channel must also pass these. Your playlist is not affected.
+
+| | Posted | Waits for you | Skipped |
+|---|---|---|---|
+| Food | Breakfast, lunch or dinner | Not clear | Only snacks, tea, juice or sweets |
+| Cleanliness | Clearly clean in the video | Not shown clearly | Dirt, flies, dirty vessels or old oil |
+| Cooking | Not seen uncovered near the street | Uncovered near the street, but in a shop or stall | Uncovered on the open street |
+| Place | A shop or house, or a covered stall with seats | Covered stall without clear seating, open street, or not clear | Chains and big restaurants |
+
+A shop or home kitchen without seats is still posted when it passes the rest, because many only give parcels. When one video has several places, it is skipped only if
+all of them are clear misses. Channel videos that were already waiting when these checks were added are watched once more. Places already on the map are not checked again.
 
 - **Order**: videos in your playlist, and ones added one by one, always go first. A fifth of the day (8 of 40 videos, and of the video hours) is kept for them.
   A channel with hundreds of videos can take days or weeks. What is left is under "From channels, waiting".

@@ -70,7 +70,7 @@ function channelBox() {
   const can = state.hasYouTubeKey && state.hasGemini
   const added = (r) => (r.error ? `Saved, but the videos could not be read: ${r.error}` : `${r.known ? 'Updated' : 'Added'} ${r.title}. ${r.added} new videos to look at`)
   return h('div', { class: 'box' }, h('h2', {}, 'YouTube channels'),
-    h('p', { class: 'note' }, 'New videos are picked up by themselves. Their titles and descriptions are read first, and only likely ones are watched, after the videos in your playlist.'),
+    h('p', { class: 'note' }, 'New videos are picked up by themselves. Their titles and descriptions are read first, and only likely ones are watched, after the videos in your playlist. Only clean places for everyday meals, in a shop or a covered stall with seats, are posted.'),
     !can && h('p', { class: 'note bad' }, 'To follow channels, set both YOUTUBE_API_KEY and GEMINI_API_KEY in .env.'),
     h('form', { class: 'row', style: 'margin-top:14px', onsubmit: act(async (e) => { const f = e.target; say('Reading the channel'); const r = await call('POST', 'channels', { url: f.url.value, since: f.since.value }); say(added(r)); await refresh() }) },
       field('Channel link', 'url', '', { placeholder: 'https://www.youtube.com/@name', required: true, disabled: !can }),
