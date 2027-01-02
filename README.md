@@ -6,6 +6,7 @@ Places come from a YouTube playlist of food reviews and from YouTube channels th
 
 - **Map** (`/`): search and filter by city, meal, type of place, price of a meal, monthly plan, veg or non-veg, and reviewer.
   The YouTube channels behind the map are credited with links below the list of places.
+- **Journey** (`/journey`): say where you go and when, and see the places on the map that you pass at breakfast, lunch and dinner time. See below.
 - **Review desk** (`/desk`): set the playlist, follow YouTube channels, review new videos, add places by hand, place pins, and switch automatic posting on or off.
 - **Automatic posting**: with a Gemini key, add a video to the playlist and the rest happens by itself: it is watched, its details
   are filled in, the location is looked up, and it goes on the map. See below for what waits on the desk instead.
@@ -105,6 +106,22 @@ but does not list these models):
 - Without `YOUTUBE_API_KEY` the length of a video is not known, and 20 minutes are assumed until it has been watched.
 - **With a paid plan**, put your numbers from AI Studio in `.env` as `GEMINI_RPM`, `GEMINI_TPM`, `GEMINI_RPD` (the lower of the two video models) and
   `GEMINI_VIDEO_HOURS=0` (no limit).
+
+## Food stops on a journey
+
+`/journey` asks for two towns, a day, when you leave and, if you like, when you arrive. It then shows the journey as a timeline with a stop for each meal.
+
+- **Who is suggested**: places on the map that serve that meal, within 5 km of the road (or 2, 10 or 20), that you pass between 7 and 10:30 am, noon and 3 pm, or
+  7 and 10 pm. Those nearest to the usual mealtime and the road, and known to be open, come first. Places whose hours or closing day clearly don't fit are left out.
+- **When nothing fits**, the page says so for that stretch, shows the closest places we have, says when leaving a little earlier or later would fit, and links to a Google Maps search.
+- **Times**: the time between leaving and arriving is spread evenly over the road, so your usual stops are part of the pace. Without an arrival time it is estimated
+  from the road: driving time, 15% for traffic and half an hour for each meal. A journey can be up to 24 hours.
+- The chosen stops open in Google Maps with one button, and the journey can be shared as a link. The last one is remembered on the visitor's own device only.
+  "Use my location" picks the nearest town in the browser; the position is not sent to this app.
+- **Cost: none.** Routes come from the free OpenStreetMap routing server of [FOSSGIS](https://routing.openstreetmap.de/about.html), without a key. It allows one request a second and no heavy
+  use, so routes are kept in memory, a visitor can look up 20 new ones in ten minutes, and the whole site 1,500 a day (`src/route.js`). If the site outgrows that,
+  Google's Routes API or a paid provider can take its place there.
+- Towns are in `public/towns.js`, about 400 in Tamil Nadu, Puducherry and nearby. Add a line there for a missing one.
 
 ## Following YouTube channels
 

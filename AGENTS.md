@@ -26,5 +26,9 @@
 - The public address comes from `deploy/tailscale`, a Compose project of its own, so its problems can't roll back an update. Keep it separate.
   Don't touch the computer's own Tailscale (`serve` or `funnel`): Immich's address is there.
 - Maps go through `public/mapkit.js` (Google when GOOGLE_MAPS_API_KEY is set, else Leaflet). Don't call `L.` or `google.` elsewhere.
+- Journey page (`/journey`): `public/plan.js` decides, without touching the page, and runs in the browser and in tests. `public/journey.js` only draws.
+  Say honestly when a stretch has no place; never stretch the rules to fill a meal. Places with Google locations are matched only there, never in `src/`.
+- Routes come from a free community server with strict rules (`src/route.js`): keep the queue, the limits, the memory of answers and the credit on the page.
+  Visitors may only ask for towns in `public/towns.js`. Typing a town must not call any map service.
 - `public/*.js`: build elements with `h()`. Never put outside text into `innerHTML`.
 - Change `deploy/update.sh` and `deploy/update.ps1` together.

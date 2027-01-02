@@ -31,6 +31,11 @@ function leafletMap(el, center, zoom) {
       m.addTo(map)
       return { remove: () => m.remove(), move: (q) => m.setLatLng(q) }
     },
+    line(points, { color }) {
+      const all = [L.polyline(points, { color: '#fff', weight: 9, interactive: false }), L.polyline(points, { color, weight: 5, interactive: false })]
+      all.forEach((l) => l.addTo(map))
+      return { remove: () => all.forEach((l) => l.remove()) }
+    },
   }
 }
 
@@ -74,6 +79,11 @@ async function googleMap(el, c, [lat, lng], zoom, businesses) {
       if (onClick) m.addEventListener('gmp-click', onClick)
       if (onDragEnd) m.addListener('dragend', () => onDragEnd(...at(m.position)))
       return { remove: () => { m.map = null }, move: ([x, y]) => { m.position = { lat: x, lng: y } } }
+    },
+    line(points, { color }) {
+      const path = points.map(([a, b]) => ({ lat: a, lng: b }))
+      const all = [['#fff', 9], [color, 5]].map(([strokeColor, strokeWeight]) => new g.Polyline({ map, path, strokeColor, strokeWeight, clickable: false }))
+      return { remove: () => all.forEach((l) => l.setMap(null)) }
     },
   }
 }
